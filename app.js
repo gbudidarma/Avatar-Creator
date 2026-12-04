@@ -66,7 +66,8 @@
       { id: 'pompadour', label: 'Pompadour' },
       { id: 'longwaves', label: 'Long Waves' },
       { id: 'bob', label: 'Bob Cut' },
-      { id: 'buzz', label: 'Buzz / Bald' },
+      { id: 'buzz', label: 'Buzz Cut' },
+      { id: 'bald', label: 'Bald' },
       { id: 'ai_traced', label: 'AI Freeform Trace' },
     ],
     faceShape: [
@@ -138,6 +139,7 @@
     gradAngle: 135,
     iconShape: 'square',
     hairStyle: 'cowlick',
+    hairScale: 100,
     hairColor: '#232524',
     faceShape: 'roundedSquare',
     skinColor: '#feba97',
@@ -151,7 +153,7 @@
     outfitStyle: 'polo',
     outfitColor: '#242625',
     outlineColor: '#0d0f10',
-    outlineWidth: 13,
+    outlineWidth: 8,
     avatarScale: 100,
     cutoutRemoveBg: true,
     toonAutoFrame: true,
@@ -159,7 +161,7 @@
     cutoutFeather: 4,
     cutoutVectorize: true,
     cutoutPosterLevels: 3,
-    cutoutInkStrength: 75,
+    cutoutInkStrength: 50,
   };
 
   const FACE_OVAL_INDICES = [
@@ -242,6 +244,8 @@
     geminiStatusText: document.getElementById('gemini-status-text'),
     vectorCustomizerPanel: document.getElementById('vector-customizer-panel'),
     cutoutControlsPanel: document.getElementById('cutout-controls-panel'),
+    hairScaleSlider: document.getElementById('hair-scale-slider'),
+    hairScaleVal: document.getElementById('hair-scale-val'),
     outlineWidthSlider: document.getElementById('outline-width-slider'),
     outlineWidthVal: document.getElementById('outline-width-val'),
     avatarScaleSlider: document.getElementById('avatar-scale-slider'),
@@ -765,9 +769,7 @@
         let aiFacePath = '';
         let aiHairBackPath = '';
         let aiHairFrontPath = '';
-        let aiEyebrowsPath = '';
-        let aiEyesSvg = '';
-        let aiMouthSvg = '';
+        let aiParams = null;
         let detectedGlasses = false;
         let glassesColor = REFERENCE_DEFAULTS.glassesColor;
         let detectedGlassesStyle = 'none';
@@ -856,7 +858,7 @@
             };
           };
 
-          // 1. Symmetric Parametric Face Morph based on IMG_8599.jpeg proportions
+          // 1. Symmetric Parametric Face Morph based on IMG_8599.jpeg proportions (with natural cranium dome for Bald)
           const cheekL_lm = pt(234);
           const cheekR_lm = pt(454);
           const jawL_lm = pt(172);
@@ -871,8 +873,8 @@
           const sx = (x, s) => (512 + (x - 512) * s).toFixed(1);
           const sy = (y, d) => (y + d).toFixed(1);
           aiFacePath = `M ${sx(384, widthScale)} 340
-            C ${sx(384, widthScale)} 278, ${sx(434, widthScale)} 264, 512 264
-            C ${sx(590, widthScale)} 264, ${sx(640, widthScale)} 278, ${sx(640, widthScale)} 340
+            C ${sx(384, widthScale)} 266, ${sx(434, widthScale)} 246, 512 246
+            C ${sx(590, widthScale)} 246, ${sx(640, widthScale)} 266, ${sx(640, widthScale)} 340
             L ${sx(641, widthScale)} 456
             C ${sx(641, widthScale)} 510, ${sx(625, jawScale)} 556, ${sx(596, jawScale)} ${sy(586, chinDrop)}
             C ${sx(572, jawScale)} ${sy(608, chinDrop)}, 544 ${sy(612, chinDrop)}, 512 ${sy(612, chinDrop)}
@@ -914,7 +916,7 @@
             }
           }
 
-          if (hairPixelCount > 45) {
+          if (hairPixelCount >= 25) {
             const smoothedBack = smoothBinaryGrid(hairGridFull, G, G, 2);
             const smoothedFront = smoothBinaryGrid(hairGridFront, G, G, 2);
             const dilatedFront = new Uint8Array(smoothedFront);
@@ -928,8 +930,9 @@
             aiHairBackPath = extractSmoothContoursFromMask(smoothedBack, G, G, 16);
             aiHairFrontPath = extractSmoothContoursFromMask(dilatedFront, G, G, 10);
 
-            // Pick clean hand-crafted illustration hairstyle matching hair length
-            if (shoulderHairHits >= 35) {
+            if (hairPixelCount < 60) {
+              detectedHairStyle = 'buzz';
+            } else if (shoulderHairHits >= 35) {
               detectedHairStyle = 'longwaves';
             } else if (jawSideHairHits >= 45) {
               detectedHairStyle = 'bob';
@@ -937,66 +940,46 @@
               detectedHairStyle = 'cowlick';
             }
           } else {
-            detectedHairStyle = 'buzz';
+            detectedHairStyle = 'bald';
           }
 
-          // 3. Symmetric Parametric Eyebrows matching IMG_8599.jpeg weight & curve
+          // 3–5. Store Parametric Eyebrow, Eye & Mouth Metrics so stroke widths scale dynamically with sw
           const browCenterIcon = mapToIcon(avgPts([105, 334]));
           const browOffsetY = clamp(browCenterIcon.y - 368, -6, 6);
           const browArch = clamp(getBlend('browInnerUp') * 8, 0, 7);
-          aiEyebrowsPath = `
-            <path d="M 408 ${(377 + browOffsetY).toFixed(1)} Q 443 ${(362 + browOffsetY - browArch).toFixed(1)} 478 ${(375 + browOffsetY).toFixed(1)}"
-              fill="none" stroke="#4b4341" stroke-width="12.5" stroke-linecap="round" />
-            <path d="M 546 ${(375 + browOffsetY).toFixed(1)} Q 581 ${(362 + browOffsetY - browArch).toFixed(1)} 616 ${(377 + browOffsetY).toFixed(1)}"
-              fill="none" stroke="#4b4341" stroke-width="12.5" stroke-linecap="round" />
-          `;
-          detectedEyebrowStyle = 'ai_traced';
 
-          // 4. Symmetric Crisp Eyes with blink detection
           const lEyeIcon = mapToIcon(leftEye);
           const rEyeIcon = mapToIcon(rightEye);
           const halfEyeSpan = clamp((rEyeIcon.x - lEyeIcon.x) / 2, 62, 72);
           const eyeY = clamp((lEyeIcon.y + rEyeIcon.y) / 2, 422, 434);
-          const lx = (512 - halfEyeSpan).toFixed(1);
-          const rx = (512 + halfEyeSpan).toFixed(1);
           const blinkL = getBlend('eyeBlinkLeft');
           const blinkR = getBlend('eyeBlinkRight');
-          const eyeL =
-            blinkL > 0.58
-              ? `<path d="M ${(512 - halfEyeSpan - 18).toFixed(1)} ${(eyeY + 4).toFixed(1)} Q ${lx} ${(eyeY - 14).toFixed(1)} ${(512 - halfEyeSpan + 18).toFixed(1)} ${(eyeY + 4).toFixed(1)}" fill="none" stroke="#0d0f10" stroke-width="10" stroke-linecap="round" />`
-              : `<ellipse cx="${lx}" cy="${eyeY.toFixed(1)}" rx="11.5" ry="14.5" fill="#0d0f10" />`;
-          const eyeR =
-            blinkR > 0.58
-              ? `<path d="M ${(512 + halfEyeSpan - 18).toFixed(1)} ${(eyeY + 4).toFixed(1)} Q ${rx} ${(eyeY - 14).toFixed(1)} ${(512 + halfEyeSpan + 18).toFixed(1)} ${(eyeY + 4).toFixed(1)}" fill="none" stroke="#0d0f10" stroke-width="10" stroke-linecap="round" />`
-              : `<ellipse cx="${rx}" cy="${eyeY.toFixed(1)}" rx="11.5" ry="14.5" fill="#0d0f10" />`;
-          aiEyesSvg = eyeL + eyeR;
-          detectedEyeStyle = 'ai_traced';
 
-          // 5. Organic Curved Smile Expression matching IMG_8599.jpeg
           const mLeft = mapToIcon(pt(61));
           const mRight = mapToIcon(pt(291));
           const halfMouthW = clamp((mRight.x - mLeft.x) / 2, 48, 62);
           const smileScore = (getBlend('mouthSmileLeft') + getBlend('mouthSmileRight')) / 2;
           const jawOpenScore = getBlend('jawOpen');
-          const mx1 = (512 - halfMouthW).toFixed(1);
-          const mx2 = (512 + halfMouthW).toFixed(1);
           const cornerY = clamp(518 + chinDrop * 0.35, 512, 526);
           const depth = clamp(18 + smileScore * 12, 12, 30);
 
-          if (jawOpenScore > 0.36) {
-            aiMouthSvg = `
-              <path d="M ${mx1} ${cornerY.toFixed(1)} Q 512 ${(cornerY + 10).toFixed(1)} ${mx2} ${cornerY.toFixed(1)} C ${(512 + halfMouthW - 10).toFixed(1)} ${(cornerY + 34).toFixed(1)}, ${(512 - halfMouthW + 10).toFixed(1)} ${(cornerY + 34).toFixed(1)}, ${mx1} ${cornerY.toFixed(1)} Z"
-                fill="#ffffff" stroke="#0d0f10" stroke-width="9" stroke-linejoin="round" />
-            `;
-          } else {
-            aiMouthSvg = `
-              <path d="M ${mx1} ${cornerY.toFixed(1)} C ${(512 - halfMouthW * 0.45).toFixed(1)} ${(cornerY + depth).toFixed(1)}, ${(512 + halfMouthW * 0.45).toFixed(1)} ${(cornerY + depth).toFixed(1)}, ${mx2} ${cornerY.toFixed(1)}"
-                fill="none" stroke="#0d0f10" stroke-width="10.5" stroke-linecap="round" />
-            `;
-          }
+          aiParams = {
+            browOffsetY,
+            browArch,
+            halfEyeSpan,
+            eyeY,
+            blinkL,
+            blinkR,
+            halfMouthW,
+            cornerY,
+            depth,
+            jawOpenScore,
+          };
+          detectedEyebrowStyle = 'ai_traced';
+          detectedEyeStyle = 'ai_traced';
           detectedMouthStyle = 'ai_traced';
 
-          // 6. Glasses Detection: check class 5 (Accessories) near eyes + nose bridge contrast
+          // 6. Glasses Detection
           let accNearEyes = 0;
           let bridgeHits = 0;
           const gSamples = [];
@@ -1045,7 +1028,7 @@
               : REFERENCE_DEFAULTS.glassesColor;
           }
 
-          // 7. Beard / Stubble Detection from cheek-normalized jaw & chin regions
+          // 7. Beard / Stubble Detection
           const cheekL = getPx(pt(117).x, pt(117).y);
           const cheekR = getPx(pt(346).x, pt(346).y);
           const cleanSkinLum = (luma(cheekL) + luma(cheekR)) / 2;
@@ -1069,7 +1052,7 @@
           else if (lipDark >= 2) detectedBeardStyle = 'mustache';
           else detectedBeardStyle = 'none';
 
-          // 8. Outfit Collar Style: check body skin (class 2) V-opening & collar shadow
+          // 8. Outfit Collar Style
           const chinIcon = mapToIcon(chin);
           let vSkinCount = 0;
           for (let iy = chinIcon.y + 35; iy <= chinIcon.y + 115; iy += 12) {
@@ -1116,9 +1099,7 @@
             aiFacePath,
             aiHairBackPath,
             aiHairFrontPath,
-            aiEyebrowsPath,
-            aiEyesSvg,
-            aiMouthSvg,
+            aiParams,
             aiChinY,
           },
         };
@@ -1371,228 +1352,265 @@
       case 'oval':
         return {
           headPath:
-            'M 388 338 C 388 276, 440 264, 512 264 C 584 264, 636 276, 636 338 L 635 462 C 635 544, 578 614, 512 614 C 446 614, 389 544, 389 462 Z',
+            'M 388 338 C 388 266, 440 246, 512 246 C 584 246, 636 266, 636 338 L 635 462 C 635 544, 578 614, 512 614 C 446 614, 389 544, 389 462 Z',
         };
       case 'chiseled':
         return {
           headPath:
-            'M 384 338 C 384 278, 436 264, 512 264 C 588 264, 640 278, 640 338 L 638 480 L 610 568 C 588 602, 552 614, 512 614 C 472 614, 436 602, 414 568 L 386 480 Z',
+            'M 384 338 C 384 268, 436 246, 512 246 C 588 246, 640 268, 640 338 L 638 480 L 610 568 C 588 602, 552 614, 512 614 C 472 614, 436 602, 414 568 L 386 480 Z',
         };
       case 'softRound':
         return {
           headPath:
-            'M 376 348 C 376 280, 434 264, 512 264 C 590 264, 648 280, 648 348 C 650 468, 632 552, 572 592 C 546 610, 478 610, 452 592 C 392 552, 374 468, 376 348 Z',
+            'M 376 348 C 376 270, 434 246, 512 246 C 590 246, 648 270, 648 348 C 650 468, 632 552, 572 592 C 546 610, 478 610, 452 592 C 392 552, 374 468, 376 348 Z',
         };
       case 'roundedSquare':
       default:
         return {
           headPath:
-            'M 384 340 C 384 278, 434 264, 512 264 C 590 264, 640 278, 640 340 L 641 456 C 641 510, 625 556, 596 586 C 572 608, 544 612, 512 612 C 480 612, 452 608, 428 586 C 399 556, 383 510, 383 456 Z',
+            'M 384 340 C 384 266, 434 246, 512 246 C 590 246, 640 266, 640 340 L 641 456 C 641 510, 625 556, 596 586 C 572 608, 544 612, 512 612 C 480 612, 452 608, 428 586 C 399 556, 383 510, 383 456 Z',
         };
     }
   }
 
-  function renderBackHair(hairStyle, hairColor, ink, sw, aiData) {
+  function renderBackHair(hairStyle, hairColor, ink, sw, aiData, hairScale = 1) {
+    if (hairStyle === 'bald') return '';
+    const wrapHair = (svg) =>
+      hairScale !== 1
+        ? `<g transform="translate(512, 340) scale(${hairScale}) translate(-512, -340)">${svg}</g>`
+        : svg;
+
     if (hairStyle === 'ai_traced' && aiData && aiData.aiHairBackPath) {
-      return `
+      return wrapHair(`
         <path d="${aiData.aiHairBackPath}" fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round" />
-      `;
+      `);
     }
     if (hairStyle === 'longwaves') {
-      return `
-        <path d="M 372 308 C 334 346, 326 426, 332 490 C 314 548, 304 622, 328 686 C 344 714, 396 710, 422 674 L 424 340 Z"
+      const fine = (sw * 0.65).toFixed(1);
+      return wrapHair(`
+        <path d="M 380 318 C 350 358, 346 426, 348 486 C 336 544, 332 612, 352 664 C 366 688, 404 684, 422 652 L 424 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 652 308 C 690 346, 698 426, 692 490 C 710 548, 720 622, 696 686 C 680 714, 628 710, 602 674 L 600 340 Z"
+        <path d="M 644 318 C 674 358, 678 426, 676 486 C 688 544, 692 612, 672 664 C 658 688, 620 684, 602 652 L 600 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 352 442 C 338 504, 336 576, 356 646" fill="none" stroke="${ink}" stroke-width="6" stroke-linecap="round" opacity="0.45" />
-        <path d="M 672 442 C 686 504, 688 576, 668 646" fill="none" stroke="${ink}" stroke-width="6" stroke-linecap="round" opacity="0.45" />
-      `;
+        <path d="M 366 446 C 356 502, 356 566, 370 626" fill="none" stroke="${ink}" stroke-width="${fine}" stroke-linecap="round" opacity="0.4" />
+        <path d="M 658 446 C 668 502, 668 566, 654 626" fill="none" stroke="${ink}" stroke-width="${fine}" stroke-linecap="round" opacity="0.4" />
+      `);
     }
     if (hairStyle === 'bob') {
-      return `
-        <path d="M 358 326 C 330 398, 326 510, 354 568 C 368 590, 404 590, 414 564 L 414 340 Z"
+      return wrapHair(`
+        <path d="M 372 330 C 348 394, 346 492, 368 546 C 380 568, 408 568, 416 544 L 416 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 666 326 C 694 398, 698 510, 670 568 C 656 590, 620 590, 610 564 L 610 340 Z"
+        <path d="M 652 330 C 676 394, 678 492, 656 546 C 644 568, 616 568, 608 544 L 608 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-      `;
+      `);
     }
     return '';
   }
 
-  function renderFrontHair(hairStyle, hairColor, ink, sw, aiData) {
+  function renderFrontHair(hairStyle, hairColor, ink, sw, aiData, hairScale = 1) {
+    if (hairStyle === 'bald') return '';
+    const wrapHair = (svg) =>
+      hairScale !== 1
+        ? `<g transform="translate(512, 340) scale(${hairScale}) translate(-512, -340)">${svg}</g>`
+        : svg;
+
     if (hairStyle === 'ai_traced' && aiData && aiData.aiHairBackPath) {
       if (aiData.aiHairFrontPath) {
-        return `
+        return wrapHair(`
           <path d="${aiData.aiHairFrontPath}" fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round" />
-        `;
+        `);
       }
       return '';
     }
+    const fine = (sw * 0.65).toFixed(1);
     switch (hairStyle) {
       case 'buzz':
-        return `
-          <path d="M 382 372 C 382 270, 434 234, 512 234 C 590 234, 642 270, 642 372
-                   C 632 330, 598 302, 512 302 C 426 302, 392 330, 382 372 Z"
+        return wrapHair(`
+          <path d="M 384 368 C 384 276, 434 240, 512 240 C 590 240, 640 276, 640 368
+                   C 630 328, 596 304, 512 304 C 428 304, 394 328, 384 368 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        `;
+        `);
       case 'sidepart':
-        return `
-          <path d="M 388 446 C 370 426, 356 392, 358 348 C 360 264, 416 210, 504 210
-                   C 594 210, 666 254, 666 348 C 668 392, 654 426, 636 446
-                   C 626 386, 614 334, 588 310 C 546 276, 482 296, 434 316
-                   C 406 328, 396 384, 388 446 Z"
+        return wrapHair(`
+          <path d="M 388 432 C 374 410, 368 380, 370 342 C 372 268, 424 224, 504 224
+                   C 588 224, 654 264, 654 342 C 656 380, 648 410, 636 432
+                   C 626 376, 614 330, 588 308 C 546 280, 482 298, 434 316
+                   C 408 326, 396 376, 388 432 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-          <path d="M 454 224 C 464 252, 484 270, 516 280" fill="none" stroke="${ink}" stroke-width="${Math.max(6, sw - 5)}" stroke-linecap="round" />
-        `;
+          <path d="M 456 236 C 466 260, 484 276, 514 284" fill="none" stroke="${ink}" stroke-width="${fine}" stroke-linecap="round" />
+        `);
       case 'spiky':
-        return `
-          <path d="M 388 446 C 368 424, 358 378, 362 326 C 364 294, 376 272, 386 256
-                   L 378 232 L 420 242 L 434 198 L 474 226 L 510 186 L 542 224
-                   L 584 196 L 598 242 L 638 228 L 628 264
-                   C 650 296, 666 358, 636 446
-                   C 626 376, 616 322, 588 308 C 546 294, 478 294, 436 308
-                   C 408 322, 398 376, 388 446 Z"
+        return wrapHair(`
+          <path d="M 388 432 C 374 410, 368 368, 372 324 C 374 294, 384 274, 394 260
+                   L 388 238 L 424 248 L 438 210 L 474 234 L 510 202 L 542 232
+                   L 580 208 L 594 248 L 630 236 L 622 268
+                   C 644 296, 654 352, 636 432
+                   C 626 368, 616 320, 588 308 C 546 296, 478 296, 436 308
+                   C 408 320, 398 368, 388 432 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        `;
+        `);
       case 'curly':
-        return `
-          <path d="M 386 446 C 354 406, 352 346, 372 302 C 360 264, 384 222, 426 218
-                   C 444 188, 490 182, 514 202 C 542 180, 588 188, 602 220
-                   C 644 222, 666 266, 652 302 C 674 346, 670 406, 638 446
-                   C 626 378, 616 326, 584 312 C 538 296, 486 296, 440 312
-                   C 408 326, 396 378, 386 446 Z"
+        return wrapHair(`
+          <path d="M 386 432 C 362 394, 362 340, 380 302 C 372 268, 394 232, 432 228
+                   C 450 202, 492 198, 514 216 C 540 196, 582 204, 594 232
+                   C 632 234, 652 272, 642 304 C 660 342, 658 394, 636 432
+                   C 626 370, 614 324, 584 312 C 538 298, 486 298, 440 312
+                   C 410 324, 396 370, 386 432 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        `;
+        `);
       case 'pompadour':
-        return `
-          <path d="M 388 446 C 368 416, 358 344, 378 278 C 406 198, 506 170, 592 198
-                   C 654 220, 670 318, 636 446
-                   C 626 374, 616 322, 592 304 C 544 278, 476 286, 434 308
-                   C 408 322, 398 376, 388 446 Z"
+        return wrapHair(`
+          <path d="M 388 432 C 374 404, 368 340, 386 280 C 412 212, 504 190, 586 214
+                   C 644 232, 656 318, 636 432
+                   C 626 368, 616 320, 590 304 C 544 282, 476 288, 434 308
+                   C 408 320, 398 368, 388 432 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-          <path d="M 432 238 C 482 214, 548 214, 590 240" fill="none" stroke="${ink}" stroke-width="${Math.max(5, sw - 6)}" stroke-linecap="round" opacity="0.5" />
-        `;
+          <path d="M 434 246 C 484 224, 546 224, 584 248" fill="none" stroke="${ink}" stroke-width="${fine}" stroke-linecap="round" opacity="0.45" />
+        `);
       case 'longwaves':
-        return `
-          <path d="M 384 446 C 368 386, 372 282, 446 226 C 506 184, 608 210, 642 284
-                   C 662 328, 658 394, 640 446
-                   C 630 382, 614 334, 578 310 C 546 290, 514 294, 488 316
-                   C 464 336, 432 328, 412 346 C 396 364, 390 400, 384 446 Z"
+        return wrapHair(`
+          <path d="M 386 432 C 374 378, 380 286, 448 236 C 504 198, 600 222, 634 290
+                   C 650 330, 648 386, 636 432
+                   C 626 374, 610 330, 576 310 C 546 292, 514 296, 488 316
+                   C 464 334, 434 328, 414 344 C 398 360, 392 392, 386 432 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        `;
+        `);
       case 'bob':
-        return `
-          <path d="M 384 446 C 366 368, 378 228, 512 214 C 646 228, 658 368, 640 446
-                   C 628 372, 612 324, 576 318 L 448 318 C 412 324, 396 372, 384 446 Z"
+        return wrapHair(`
+          <path d="M 386 432 C 372 362, 386 238, 512 224 C 638 238, 652 362, 636 432
+                   C 626 366, 610 322, 574 316 L 450 316 C 414 322, 396 366, 386 432 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        `;
+        `);
       case 'cowlick':
       default:
-        return `
-          <path d="M 388 446
-                   C 374 426, 360 398, 358 360
-                   C 356 320, 366 286, 394 256
-                   L 382 246 L 408 242 L 427 217 L 442 229
-                   C 472 214, 536 212, 588 232
-                   C 634 250, 666 296, 666 360
-                   C 666 398, 652 426, 636 446
-                   C 626 390, 616 334, 594 314
-                   C 570 298, 540 298, 512 298
-                   C 484 298, 454 298, 430 314
-                   C 408 334, 398 390, 388 446 Z"
+        return wrapHair(`
+          <path d="M 388 434
+                   C 376 414, 370 388, 370 356
+                   C 370 320, 378 290, 400 262
+                   L 390 252 L 414 248 L 432 222 L 446 234
+                   C 476 222, 536 220, 584 238
+                   C 626 254, 654 296, 654 356
+                   C 654 388, 646 414, 636 434
+                   C 626 382, 616 332, 594 314
+                   C 570 300, 540 300, 512 300
+                   C 484 300, 454 300, 430 314
+                   C 408 332, 398 382, 388 434 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round" />
-        `;
+        `);
     }
   }
 
-  function renderEyebrows(style, color, aiData) {
-    if (style === 'ai_traced' && aiData && aiData.aiEyebrowsPath) {
-      return aiData.aiEyebrowsPath;
+  function renderEyebrows(style, color, sw, aiData) {
+    const bw = (sw * 1.15).toFixed(1);
+    if (style === 'ai_traced' && aiData && aiData.aiParams) {
+      const { browOffsetY, browArch } = aiData.aiParams;
+      return `
+        <path d="M 408 ${(377 + browOffsetY).toFixed(1)} Q 443 ${(362 + browOffsetY - browArch).toFixed(1)} 478 ${(375 + browOffsetY).toFixed(1)}"
+          fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+        <path d="M 546 ${(375 + browOffsetY).toFixed(1)} Q 581 ${(362 + browOffsetY - browArch).toFixed(1)} 616 ${(377 + browOffsetY).toFixed(1)}"
+          fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+      `;
     }
     switch (style) {
       case 'arched':
         return `
-          <path d="M 406 382 Q 444 354 480 374" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
-          <path d="M 544 374 Q 580 354 618 382" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
+          <path d="M 406 382 Q 444 354 480 374" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 544 374 Q 580 354 618 382" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
       case 'straight':
         return `
-          <path d="M 406 376 L 480 376" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
-          <path d="M 544 376 L 618 376" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
+          <path d="M 406 376 L 480 376" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 544 376 L 618 376" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
       case 'relaxed':
         return `
-          <path d="M 408 380 Q 444 370 478 378" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
-          <path d="M 546 378 Q 580 370 616 380" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
+          <path d="M 408 380 Q 444 370 478 378" fill="none" stroke="${color}" stroke-width="${(sw * 1.05).toFixed(1)}" stroke-linecap="round" />
+          <path d="M 546 378 Q 580 370 616 380" fill="none" stroke="${color}" stroke-width="${(sw * 1.05).toFixed(1)}" stroke-linecap="round" />
         `;
       case 'raised':
         return `
-          <path d="M 406 372 Q 444 352 480 368" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
-          <path d="M 544 376 Q 580 368 618 378" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
+          <path d="M 406 372 Q 444 352 480 368" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 544 376 Q 580 368 618 378" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
       case 'thickRounded':
       default:
         return `
-          <path d="M 408 377 Q 443 363 478 375" fill="none" stroke="${color}" stroke-width="12.5" stroke-linecap="round" />
-          <path d="M 546 375 Q 581 363 616 377" fill="none" stroke="${color}" stroke-width="12.5" stroke-linecap="round" />
+          <path d="M 408 377 Q 443 363 478 375" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 546 375 Q 581 363 616 377" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
     }
   }
 
-  function renderEyes(style, ink, aiData) {
-    if (style === 'ai_traced' && aiData && aiData.aiEyesSvg) {
-      return aiData.aiEyesSvg;
+  function renderEyes(style, ink, sw, aiData) {
+    const blinkW = (sw * 0.9).toFixed(1);
+    if (style === 'ai_traced' && aiData && aiData.aiParams) {
+      const { halfEyeSpan, eyeY, blinkL, blinkR } = aiData.aiParams;
+      const lx = (512 - halfEyeSpan).toFixed(1);
+      const rx = (512 + halfEyeSpan).toFixed(1);
+      const eyeL =
+        blinkL > 0.58
+          ? `<path d="M ${(512 - halfEyeSpan - 18).toFixed(1)} ${(eyeY + 4).toFixed(1)} Q ${lx} ${(eyeY - 14).toFixed(1)} ${(512 - halfEyeSpan + 18).toFixed(1)} ${(eyeY + 4).toFixed(1)}" fill="none" stroke="${ink}" stroke-width="${blinkW}" stroke-linecap="round" />`
+          : `<ellipse cx="${lx}" cy="${eyeY.toFixed(1)}" rx="10.5" ry="13.5" fill="${ink}" />`;
+      const eyeR =
+        blinkR > 0.58
+          ? `<path d="M ${(512 + halfEyeSpan - 18).toFixed(1)} ${(eyeY + 4).toFixed(1)} Q ${rx} ${(eyeY - 14).toFixed(1)} ${(512 + halfEyeSpan + 18).toFixed(1)} ${(eyeY + 4).toFixed(1)}" fill="none" stroke="${ink}" stroke-width="${blinkW}" stroke-linecap="round" />`
+          : `<ellipse cx="${rx}" cy="${eyeY.toFixed(1)}" rx="10.5" ry="13.5" fill="${ink}" />`;
+      return eyeL + eyeR;
     }
     switch (style) {
       case 'happy':
         return `
-          <path d="M 426 432 Q 445 412 464 432" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />
-          <path d="M 560 432 Q 579 412 598 432" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />
+          <path d="M 426 432 Q 445 412 464 432" fill="none" stroke="${ink}" stroke-width="${blinkW}" stroke-linecap="round" />
+          <path d="M 560 432 Q 579 412 598 432" fill="none" stroke="${ink}" stroke-width="${blinkW}" stroke-linecap="round" />
         `;
       case 'wink':
         return `
-          <ellipse cx="445" cy="428" rx="11.5" ry="14.5" fill="${ink}" />
-          <path d="M 560 432 Q 579 414 598 432" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />
+          <ellipse cx="445" cy="428" rx="10.5" ry="13.5" fill="${ink}" />
+          <path d="M 560 432 Q 579 414 598 432" fill="none" stroke="${ink}" stroke-width="${blinkW}" stroke-linecap="round" />
         `;
       case 'focused':
         return `
-          <ellipse cx="445" cy="430" rx="12" ry="11" fill="${ink}" />
-          <ellipse cx="579" cy="430" rx="12" ry="11" fill="${ink}" />
+          <ellipse cx="445" cy="430" rx="11.5" ry="10.5" fill="${ink}" />
+          <ellipse cx="579" cy="430" rx="11.5" ry="10.5" fill="${ink}" />
         `;
       case 'wide':
         return `
-          <ellipse cx="445" cy="428" rx="13" ry="16" fill="${ink}" />
+          <ellipse cx="445" cy="428" rx="12.5" ry="15" fill="${ink}" />
           <circle cx="449" cy="422" r="3.5" fill="#ffffff" />
-          <ellipse cx="579" cy="428" rx="13" ry="16" fill="${ink}" />
+          <ellipse cx="579" cy="428" rx="12.5" ry="15" fill="${ink}" />
           <circle cx="583" cy="422" r="3.5" fill="#ffffff" />
         `;
       case 'dots':
       default:
         return `
-          <ellipse cx="445" cy="428" rx="11.5" ry="14.5" fill="${ink}" />
-          <ellipse cx="579" cy="428" rx="11.5" ry="14.5" fill="${ink}" />
+          <ellipse cx="445" cy="428" rx="10.5" ry="13.5" fill="${ink}" />
+          <ellipse cx="579" cy="428" rx="10.5" ry="13.5" fill="${ink}" />
         `;
     }
   }
 
-  function renderGlasses(style, color) {
+  function renderGlasses(style, color, sw) {
     if (style === 'none') return '';
+    const gw = (sw * 1.12).toFixed(1);
+    const armW = (sw * 0.95).toFixed(1);
+    const brW = (sw * 1.02).toFixed(1);
+
     switch (style) {
       case 'round':
         return `
-          <g fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="364" y1="416" x2="394" y2="424" />
-            <line x1="660" y1="416" x2="630" y2="424" />
+          <g fill="none" stroke="${color}" stroke-width="${gw}" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="364" y1="416" x2="394" y2="424" stroke-width="${armW}" />
+            <line x1="660" y1="416" x2="630" y2="424" stroke-width="${armW}" />
             <circle cx="444" cy="430" r="50" fill="rgba(255,255,255,0.03)" />
             <circle cx="580" cy="430" r="50" fill="rgba(255,255,255,0.03)" />
-            <path d="M 494 424 Q 512 414 530 424" />
+            <path d="M 494 424 Q 512 414 530 424" stroke-width="${brW}" />
           </g>
         `;
       case 'wayfarer':
         return `
-          <g fill="none" stroke="${color}" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="362" y1="406" x2="388" y2="412" stroke-width="12" />
-            <line x1="662" y1="406" x2="636" y2="412" stroke-width="12" />
+          <g fill="none" stroke="${color}" stroke-width="${(sw * 1.35).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="362" y1="406" x2="388" y2="412" stroke-width="${gw}" />
+            <line x1="662" y1="406" x2="636" y2="412" stroke-width="${gw}" />
             <path d="M 386 394 L 496 396 C 496 446, 482 470, 442 470 C 400 470, 386 446, 386 394 Z" fill="rgba(255,255,255,0.03)" />
             <path d="M 528 396 L 638 394 C 638 446, 624 470, 582 470 C 542 470, 528 446, 528 396 Z" fill="rgba(255,255,255,0.03)" />
             <path d="M 496 404 L 528 404" />
@@ -1600,7 +1618,7 @@
         `;
       case 'aviator':
         return `
-          <g fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
+          <g fill="none" stroke="${color}" stroke-width="${(sw * 0.85).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round">
             <line x1="364" y1="414" x2="388" y2="418" />
             <line x1="660" y1="414" x2="636" y2="418" />
             <path d="M 388 402 C 424 394, 474 398, 496 410 C 496 458, 468 480, 434 478 C 400 476, 386 446, 388 402 Z" fill="rgba(255,255,255,0.03)" />
@@ -1611,7 +1629,7 @@
         `;
       case 'rimless':
         return `
-          <g fill="none" stroke="${color}" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
+          <g fill="none" stroke="${color}" stroke-width="${(sw * 0.58).toFixed(1)}" stroke-linecap="round" stroke-linejoin="round">
             <line x1="364" y1="418" x2="390" y2="424" />
             <line x1="660" y1="418" x2="634" y2="424" />
             <rect x="390" y="396" width="106" height="70" rx="18" fill="rgba(255,255,255,0.05)" />
@@ -1622,48 +1640,63 @@
       case 'roundedSquare':
       default:
         return `
-          <g fill="none" stroke="${color}" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M 360 408 L 389 415" stroke-width="11" />
-            <path d="M 664 408 L 635 415" stroke-width="11" />
+          <g fill="none" stroke="${color}" stroke-width="${gw}" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 360 408 L 389 415" stroke-width="${armW}" />
+            <path d="M 664 408 L 635 415" stroke-width="${armW}" />
             <path d="M 388 408 C 402 396, 476 396, 492 408 C 498 424, 496 456, 482 466 C 462 476, 418 476, 400 464 C 386 454, 384 426, 388 408 Z" fill="rgba(255,255,255,0.025)" />
             <path d="M 532 408 C 548 396, 622 396, 636 408 C 640 426, 638 454, 624 464 C 606 476, 562 476, 542 466 C 528 456, 526 424, 532 408 Z" fill="rgba(255,255,255,0.025)" />
-            <path d="M 495 413 Q 512 403 529 413" stroke-width="11.5" />
+            <path d="M 495 413 Q 512 403 529 413" stroke-width="${brW}" />
           </g>
         `;
     }
   }
 
-  function renderNose(style, ink) {
+  function renderNose(style, ink, sw) {
+    const nw = (sw * 0.82).toFixed(1);
     switch (style) {
       case 'button':
-        return `<path d="M 499 476 Q 512 488 525 476" fill="none" stroke="${ink}" stroke-width="9.5" stroke-linecap="round" />`;
+        return `<path d="M 499 476 Q 512 488 525 476" fill="none" stroke="${ink}" stroke-width="${nw}" stroke-linecap="round" />`;
       case 'angled':
-        return `<path d="M 508 424 L 494 476 L 516 482" fill="none" stroke="${ink}" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" />`;
+        return `<path d="M 508 424 L 494 476 L 516 482" fill="none" stroke="${ink}" stroke-width="${nw}" stroke-linecap="round" stroke-linejoin="round" />`;
       case 'hook':
       default:
-        return `<path d="M 497 434 C 492 452, 482 470, 484 480 C 486 489, 502 490, 514 486" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />`;
+        return `<path d="M 497 434 C 492 452, 482 470, 484 480 C 486 489, 502 490, 514 486" fill="none" stroke="${ink}" stroke-width="${nw}" stroke-linecap="round" />`;
     }
   }
 
-  function renderMouth(style, ink, aiData) {
-    if (style === 'ai_traced' && aiData && aiData.aiMouthSvg) {
-      return aiData.aiMouthSvg;
+  function renderMouth(style, ink, sw, aiData) {
+    const mw = (sw * 0.88).toFixed(1);
+    const fillW = (sw * 0.78).toFixed(1);
+    if (style === 'ai_traced' && aiData && aiData.aiParams) {
+      const { halfMouthW, cornerY, depth, jawOpenScore } = aiData.aiParams;
+      const mx1 = (512 - halfMouthW).toFixed(1);
+      const mx2 = (512 + halfMouthW).toFixed(1);
+      if (jawOpenScore > 0.36) {
+        return `
+          <path d="M ${mx1} ${cornerY.toFixed(1)} Q 512 ${(cornerY + 10).toFixed(1)} ${mx2} ${cornerY.toFixed(1)} C ${(512 + halfMouthW - 10).toFixed(1)} ${(cornerY + 34).toFixed(1)}, ${(512 - halfMouthW + 10).toFixed(1)} ${(cornerY + 34).toFixed(1)}, ${mx1} ${cornerY.toFixed(1)} Z"
+            fill="#ffffff" stroke="${ink}" stroke-width="${fillW}" stroke-linejoin="round" />
+        `;
+      }
+      return `
+        <path d="M ${mx1} ${cornerY.toFixed(1)} C ${(512 - halfMouthW * 0.45).toFixed(1)} ${(cornerY + depth).toFixed(1)}, ${(512 + halfMouthW * 0.45).toFixed(1)} ${(cornerY + depth).toFixed(1)}, ${mx2} ${cornerY.toFixed(1)}"
+          fill="none" stroke="${ink}" stroke-width="${mw}" stroke-linecap="round" />
+      `;
     }
     switch (style) {
       case 'grin':
-        return `<path d="M 452 514 Q 512 558 572 514 Z" fill="#ffffff" stroke="${ink}" stroke-width="9" stroke-linejoin="round" />`;
+        return `<path d="M 452 514 Q 512 558 572 514 Z" fill="#ffffff" stroke="${ink}" stroke-width="${fillW}" stroke-linejoin="round" />`;
       case 'smirk':
-        return `<path d="M 468 522 Q 516 534 562 508" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />`;
+        return `<path d="M 468 522 Q 516 534 562 508" fill="none" stroke="${ink}" stroke-width="${mw}" stroke-linecap="round" />`;
       case 'neutral':
-        return `<path d="M 468 522 L 556 522" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />`;
+        return `<path d="M 468 522 L 556 522" fill="none" stroke="${ink}" stroke-width="${mw}" stroke-linecap="round" />`;
       case 'openSmile':
         return `
-          <path d="M 462 514 Q 512 524 562 514 C 556 552, 468 552, 462 514 Z" fill="#8b2d2d" stroke="${ink}" stroke-width="9" stroke-linejoin="round" />
-          <path d="M 484 540 Q 512 532 540 540" fill="none" stroke="#e87b7b" stroke-width="8" stroke-linecap="round" />
+          <path d="M 462 514 Q 512 524 562 514 C 556 552, 468 552, 462 514 Z" fill="#8b2d2d" stroke="${ink}" stroke-width="${fillW}" stroke-linejoin="round" />
+          <path d="M 484 540 Q 512 532 540 540" fill="none" stroke="#e87b7b" stroke-width="${(sw * 0.7).toFixed(1)}" stroke-linecap="round" />
         `;
       case 'smile':
       default:
-        return `<path d="M 456 518 C 480 538, 544 538, 568 518" fill="none" stroke="${ink}" stroke-width="10.5" stroke-linecap="round" />`;
+        return `<path d="M 456 518 C 480 538, 544 538, 568 518" fill="none" stroke="${ink}" stroke-width="${mw}" stroke-linecap="round" />`;
     }
   }
 
@@ -1674,6 +1707,7 @@
         : 0;
     const wrap = (svg) =>
       dy !== 0 ? `<g transform="translate(0, ${dy.toFixed(1)})">${svg}</g>` : svg;
+    const bw = (sw * 0.85).toFixed(1);
 
     switch (style) {
       case 'none':
@@ -1683,19 +1717,19 @@
           <path d="M 384 468 C 388 548, 440 612, 512 612 C 584 612, 636 548, 640 468
                    C 630 494, 614 510, 586 508 C 562 506, 548 494, 512 494
                    C 476 494, 462 506, 438 508 C 410 510, 394 494, 384 468 Z"
-            fill="${hairColor}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+            fill="${hairColor}" stroke="${ink}" stroke-width="${bw}" stroke-linejoin="round" />
         `);
       case 'mustache':
         return `
           <path d="M 454 504 C 468 486, 494 488, 512 496 C 530 488, 556 486, 570 504
                    C 554 510, 530 506, 512 502 C 494 506, 470 510, 454 504 Z"
-            fill="${hairColor}" stroke="${ink}" stroke-width="6" stroke-linejoin="round" />
+            fill="${hairColor}" stroke="${ink}" stroke-width="${(sw * 0.6).toFixed(1)}" stroke-linejoin="round" />
         `;
       case 'goatee':
         return wrap(`
           <path d="M 464 554 C 470 598, 492 612, 512 612 C 532 612, 554 598, 560 554
                    C 542 562, 482 562, 464 554 Z"
-            fill="${hairColor}" stroke="${ink}" stroke-width="8" stroke-linejoin="round" />
+            fill="${hairColor}" stroke="${ink}" stroke-width="${(sw * 0.78).toFixed(1)}" stroke-linejoin="round" />
         `);
       case 'stubble':
       default:
@@ -1713,6 +1747,8 @@
     const { skinColor, outfitStyle, outfitColor, outlineColor: ink, outlineWidth: sw } = stateObj;
     const shadowSkin = shadeColor(skinColor, 0.84, 5);
     const shirtTrim = shadeColor(outfitColor, 1.07, 1);
+    const seamW = (sw * 0.78).toFixed(1);
+    const fineW = (sw * 0.68).toFixed(1);
 
     const armsAndNeck = `
       <defs>
@@ -1738,7 +1774,7 @@
       shirt = `
         <path d="M 440 606 C 464 648, 560 648, 584 606 C 644 628, 712 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 312 652, 380 628, 440 606 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 432 612 C 462 666, 562 666, 592 612" fill="none" stroke="${ink}" stroke-width="${Math.max(8, sw - 2)}" stroke-linecap="round" />
+        <path d="M 432 612 C 462 666, 562 666, 592 612" fill="none" stroke="${ink}" stroke-width="${seamW}" stroke-linecap="round" />
         <line x1="338" y1="818" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
         <line x1="686" y1="818" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
       `;
@@ -1746,9 +1782,9 @@
       shirt = `
         <path d="M 420 594 C 460 658, 564 658, 604 594 C 662 622, 714 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 310 652, 362 622, 420 594 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 412 598 C 430 676, 488 696, 512 696 C 536 696, 594 676, 612 598" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
-        <line x1="478" y1="686" x2="474" y2="790" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
-        <line x1="546" y1="686" x2="550" y2="790" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
+        <path d="M 412 598 C 430 676, 488 696, 512 696 C 536 696, 594 676, 612 598" fill="none" stroke="${ink}" stroke-width="${seamW}" stroke-linecap="round" />
+        <line x1="478" y1="686" x2="474" y2="790" stroke="${ink}" stroke-width="${fineW}" stroke-linecap="round" />
+        <line x1="546" y1="686" x2="550" y2="790" stroke="${ink}" stroke-width="${fineW}" stroke-linecap="round" />
         <line x1="338" y1="818" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
         <line x1="686" y1="818" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
       `;
@@ -1756,12 +1792,12 @@
       shirt = `
         <path d="M 438 602 L 512 690 L 586 602 C 646 626, 712 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 312 652, 378 626, 438 602 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 438 594 C 422 618, 418 648, 428 678 L 496 694 L 444 596 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        <path d="M 586 594 C 602 618, 606 648, 596 678 L 528 694 L 580 596 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        <line x1="512" y1="692" x2="512" y2="1030" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
-        <circle cx="512" cy="754" r="7" fill="${ink}" />
-        <circle cx="512" cy="834" r="7" fill="${ink}" />
-        <circle cx="512" cy="914" r="7" fill="${ink}" />
+        <path d="M 438 594 C 422 618, 418 648, 428 678 L 496 694 L 444 596 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${seamW}" stroke-linejoin="round" />
+        <path d="M 586 594 C 602 618, 606 648, 596 678 L 528 694 L 580 596 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${seamW}" stroke-linejoin="round" />
+        <line x1="512" y1="692" x2="512" y2="1030" stroke="${ink}" stroke-width="${fineW}" stroke-linecap="round" />
+        <circle cx="512" cy="754" r="6" fill="${ink}" />
+        <circle cx="512" cy="834" r="6" fill="${ink}" />
+        <circle cx="512" cy="914" r="6" fill="${ink}" />
         <line x1="338" y1="818" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
         <line x1="686" y1="818" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
       `;
@@ -1769,36 +1805,29 @@
       shirt = `
         <path d="M 438 602 L 512 840 L 586 602 C 646 626, 712 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 312 652, 378 626, 438 602 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <polygon points="442,602 582,602 512,835" fill="#f3f5f7" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        <polygon points="496,650 528,650 522,684 534,798 512,835 490,798 502,684" fill="#8b2635" stroke="${ink}" stroke-width="8" stroke-linejoin="round" />
-        <path d="M 438 602 L 402 688 L 444 720 L 424 756 L 512 840" fill="none" stroke="${ink}" stroke-width="${Math.max(8, sw - 2)}" stroke-linejoin="round" />
-        <path d="M 586 602 L 622 688 L 580 720 L 600 756 L 512 840" fill="none" stroke="${ink}" stroke-width="${Math.max(8, sw - 2)}" stroke-linejoin="round" />
+        <polygon points="442,602 582,602 512,835" fill="#f3f5f7" stroke="${ink}" stroke-width="${seamW}" stroke-linejoin="round" />
+        <polygon points="496,650 528,650 522,684 534,798 512,835 490,798 502,684" fill="#8b2635" stroke="${ink}" stroke-width="${fineW}" stroke-linejoin="round" />
+        <path d="M 438 602 L 402 688 L 444 720 L 424 756 L 512 840" fill="none" stroke="${ink}" stroke-width="${seamW}" stroke-linejoin="round" />
+        <path d="M 586 602 L 622 688 L 580 720 L 600 756 L 512 840" fill="none" stroke="${ink}" stroke-width="${seamW}" stroke-linejoin="round" />
         <line x1="338" y1="818" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
         <line x1="686" y1="818" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
       `;
     } else {
-      // Polo Shirt matching IMG_8599.jpeg exact collar flaps, curved placket, and sleeve creases
       shirt = `
         <path d="M 438 602 L 512 694 L 586 602 C 648 626, 712 650, 740 694 L 788 852 C 754 868, 712 870, 686 860 L 690 1030 L 334 1030 L 338 860 C 312 870, 270 868, 236 852 L 284 694 C 312 650, 376 626, 438 602 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <!-- Sleeve Cuff Bands -->
-        <path d="M 244 834 C 274 848, 308 850, 338 842" fill="none" stroke="${ink}" stroke-width="7.5" stroke-linecap="round" />
-        <path d="M 780 834 C 750 848, 716 850, 686 842" fill="none" stroke="${ink}" stroke-width="7.5" stroke-linecap="round" />
-        <!-- Diagonal Shoulder & Armpit Sleeve Seams -->
-        <path d="M 300 684 L 312 708" fill="none" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
-        <path d="M 724 684 L 712 708" fill="none" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
-        <path d="M 326 738 L 344 872" fill="none" stroke="${ink}" stroke-width="11" stroke-linecap="round" />
-        <path d="M 698 738 L 680 872" fill="none" stroke="${ink}" stroke-width="11" stroke-linecap="round" />
-        <line x1="336" y1="866" x2="332" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
-        <line x1="688" y1="866" x2="692" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
-        <!-- Curved Center Placket -->
+        <path d="M 244 834 C 274 848, 308 850, 338 842" fill="none" stroke="${ink}" stroke-width="${fineW}" stroke-linecap="round" />
+        <path d="M 780 834 C 750 848, 716 850, 686 842" fill="none" stroke="${ink}" stroke-width="${fineW}" stroke-linecap="round" />
+        <line x1="338" y1="816" x2="332" y2="1030" stroke="${ink}" stroke-width="${seamW}" stroke-linecap="round" />
+        <line x1="686" y1="816" x2="692" y2="1030" stroke="${ink}" stroke-width="${seamW}" stroke-linecap="round" />
+        <path d="M 300 684 L 312 708" fill="none" stroke="${ink}" stroke-width="${fineW}" stroke-linecap="round" />
+        <path d="M 724 684 L 712 708" fill="none" stroke="${ink}" stroke-width="${fineW}" stroke-linecap="round" />
         <path d="M 498 684 C 494 718, 492 758, 492 808 L 528 808 C 528 758, 530 718, 534 684 Z"
-          fill="${shirtTrim}" stroke="${ink}" stroke-width="7" stroke-linejoin="round" />
-        <!-- Left & Right Polo Collar Flaps -->
+          fill="${shirtTrim}" stroke="${ink}" stroke-width="${fineW}" stroke-linejoin="round" />
         <path d="M 426 588 C 406 614, 404 652, 434 714 L 494 684 L 444 592 Z"
-          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+          fill="${shirtTrim}" stroke="${ink}" stroke-width="${seamW}" stroke-linejoin="round" />
         <path d="M 598 588 C 618 614, 620 652, 590 714 L 530 684 L 580 592 Z"
-          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+          fill="${shirtTrim}" stroke="${ink}" stroke-width="${seamW}" stroke-linejoin="round" />
       `;
     }
 
@@ -1837,11 +1866,13 @@
     const ink = stateObj.outlineColor;
     const sw = stateObj.outlineWidth;
     const scale = stateObj.avatarScale / 100;
+    const hairScale = (stateObj.hairScale || 100) / 100;
     const r = getCornerRadius(stateObj.iconShape, 1024);
     const rxAttr = r > 0 ? `rx="${r}" ry="${r}"` : '';
     const clipId = `iconShapeClip_${idSuffix}`;
     const { defs: bgDefs, bg: bgRect } = renderBackgroundSvgLayer(stateObj, idSuffix);
     const { headPath } = getFacePaths(stateObj.faceShape, stateObj.aiData);
+    const earInnerW = (sw * 0.65).toFixed(1);
 
     const transformAttr =
       scale === 1
@@ -1858,19 +1889,19 @@
       <g clip-path="url(#${clipId})">
         ${bgRect}
         <g ${transformAttr}>
-          ${renderBackHair(stateObj.hairStyle, stateObj.hairColor, ink, sw, stateObj.aiData)}
+          ${renderBackHair(stateObj.hairStyle, stateObj.hairColor, ink, sw, stateObj.aiData, hairScale)}
           ${renderOutfitAndLimbs(stateObj)}
 
           <!-- Ears -->
           <path d="M 388 424 C 348 412, 336 446, 344 478 C 350 502, 372 510, 392 496 Z"
             fill="${stateObj.skinColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
           <path d="M 372 444 C 354 440, 353 476, 370 484"
-            fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
+            fill="none" stroke="${ink}" stroke-width="${earInnerW}" stroke-linecap="round" />
 
           <path d="M 636 424 C 676 412, 688 446, 680 478 C 674 502, 652 510, 632 496 Z"
             fill="${stateObj.skinColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
           <path d="M 652 444 C 670 440, 671 476, 654 484"
-            fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
+            fill="none" stroke="${ink}" stroke-width="${earInnerW}" stroke-linecap="round" />
 
           <!-- Head Base -->
           <path d="${headPath}" fill="${stateObj.skinColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
@@ -1879,16 +1910,16 @@
           ${renderBeard(stateObj.beardStyle, stateObj.hairColor, ink, sw, stateObj.aiData, stateObj.faceShape)}
 
           <!-- Features -->
-          ${renderEyebrows(stateObj.eyebrowStyle, '#4b4341', stateObj.aiData)}
-          ${renderEyes(stateObj.eyeStyle, ink, stateObj.aiData)}
-          ${renderNose(stateObj.noseStyle, ink)}
-          ${renderMouth(stateObj.mouthStyle, ink, stateObj.aiData)}
+          ${renderEyebrows(stateObj.eyebrowStyle, '#4b4341', sw, stateObj.aiData)}
+          ${renderEyes(stateObj.eyeStyle, ink, sw, stateObj.aiData)}
+          ${renderNose(stateObj.noseStyle, ink, sw)}
+          ${renderMouth(stateObj.mouthStyle, ink, sw, stateObj.aiData)}
 
           <!-- Front Hair -->
-          ${renderFrontHair(stateObj.hairStyle, stateObj.hairColor, ink, sw, stateObj.aiData)}
+          ${renderFrontHair(stateObj.hairStyle, stateObj.hairColor, ink, sw, stateObj.aiData, hairScale)}
 
           <!-- Eyeglasses -->
-          ${renderGlasses(stateObj.glassesStyle, stateObj.glassesColor)}
+          ${renderGlasses(stateObj.glassesStyle, stateObj.glassesColor, sw)}
         </g>
       </g>
     </svg>`;
@@ -2405,6 +2436,8 @@
     syncMiniColorBar('glasses-color-bar', state.glassesColor);
     syncMiniColorBar('outfit-color-bar', state.outfitColor);
 
+    el.hairScaleSlider.value = state.hairScale;
+    el.hairScaleVal.textContent = `${state.hairScale}%`;
     el.outlineWidthSlider.value = state.outlineWidth;
     el.outlineWidthVal.textContent = `${state.outlineWidth}px`;
     el.avatarScaleSlider.value = state.avatarScale;
@@ -2828,6 +2861,11 @@
       });
     });
 
+    el.hairScaleSlider.addEventListener('input', (e) => {
+      state.hairScale = parseInt(e.target.value, 10);
+      el.hairScaleVal.textContent = `${state.hairScale}%`;
+      renderActiveOutput();
+    });
     el.outlineWidthSlider.addEventListener('input', (e) => {
       state.outlineWidth = parseInt(e.target.value, 10);
       el.outlineWidthVal.textContent = `${state.outlineWidth}px`;
