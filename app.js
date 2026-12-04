@@ -59,7 +59,6 @@
 
   const OPTION_CATALOG = {
     hairStyle: [
-      { id: 'ai_traced', label: 'AI Traced (Photo)' },
       { id: 'cowlick', label: 'Cowlick Classic' },
       { id: 'sidepart', label: 'Side Part' },
       { id: 'spiky', label: 'Spiky Crop' },
@@ -68,6 +67,7 @@
       { id: 'longwaves', label: 'Long Waves' },
       { id: 'bob', label: 'Bob Cut' },
       { id: 'buzz', label: 'Buzz / Bald' },
+      { id: 'ai_traced', label: 'AI Freeform Trace' },
     ],
     faceShape: [
       { id: 'ai_traced', label: 'AI Fitted (Photo)' },
@@ -150,7 +150,7 @@
     noseStyle: 'hook',
     outfitStyle: 'polo',
     outfitColor: '#242625',
-    outlineColor: '#111314',
+    outlineColor: '#0d0f10',
     outlineWidth: 13,
     avatarScale: 100,
     cutoutRemoveBg: true,
@@ -366,6 +366,25 @@
     const dg = c1.g - c2.g;
     const db = c1.b - c2.b;
     return Math.sqrt(dr * dr + dg * dg + db * db);
+  }
+
+  function harmonizeSkinColor(hex) {
+    const { r, g, b } = hexToRgb(hex);
+    const hsl = rgbToHsl(r, g, b);
+    const warmH = clamp(hsl.h < 45 ? hsl.h : 21, 17, 25);
+    const sat = clamp(Math.max(hsl.s + 26, 78), 72, 95);
+    const light = clamp(Math.round(46 + hsl.l * 0.52), 46, 84);
+    return hslToHex(warmH, sat, light);
+  }
+
+  function harmonizeDarkFill(hex, minL = 15, neutralHex = '#232524') {
+    const { r, g, b } = hexToRgb(hex);
+    const hsl = rgbToHsl(r, g, b);
+    if (hsl.l < minL) {
+      if (hsl.s < 18) return neutralHex;
+      return hslToHex(hsl.h, Math.min(hsl.s, 40), minL);
+    }
+    return hex;
   }
 
   function showToast(msg) {
@@ -719,11 +738,20 @@
           return rgbToHex(r, g, b);
         };
 
-        const skinColor = medianOf(buckets[3], REFERENCE_DEFAULTS.skinColor);
-        const skinRgb = hexToRgb(skinColor);
-        const skinLum = luma(skinRgb);
-        const hairColor = medianOf(buckets[1], REFERENCE_DEFAULTS.hairColor);
-        const outfitColor = medianOf(buckets[4], REFERENCE_DEFAULTS.outfitColor);
+        const rawSkinColor = medianOf(buckets[3], REFERENCE_DEFAULTS.skinColor);
+        const rawSkinRgb = hexToRgb(rawSkinColor);
+        const skinLum = luma(rawSkinRgb);
+        const skinColor = harmonizeSkinColor(rawSkinColor);
+        const hairColor = harmonizeDarkFill(
+          medianOf(buckets[1], REFERENCE_DEFAULTS.hairColor),
+          15,
+          REFERENCE_DEFAULTS.hairColor
+        );
+        const outfitColor = harmonizeDarkFill(
+          medianOf(buckets[4], REFERENCE_DEFAULTS.outfitColor),
+          15.5,
+          REFERENCE_DEFAULTS.outfitColor
+        );
 
         // Build normalized alignment transform into 1024x1024 icon space
         let transform = {
@@ -795,7 +823,6 @@
             chin.y - foreheadTop.y
           );
 
-          // Scale so face fits the reference icon proportions (eyeDist ~ 134, chin ~ 612)
           const scaleByEye = 132 / Math.max(24, rawEyeDist);
           const scaleByFace = 308 / Math.max(50, faceH);
           const normScale = scaleByEye * 0.55 + scaleByFace * 0.45;
@@ -829,26 +856,37 @@
             };
           };
 
-          // 1. AI-Fitted Face Contour from 36 FACE_OVAL landmarks
-          const ovalPts = FACE_OVAL_INDICES.map((idx, order) => {
-            const mp = mapToIcon(pt(idx));
-            // Lift top forehead vertices so skull crown tucks seamlessly under hair without any gap
-            const distTop = Math.min(order, FACE_OVAL_INDICES.length - order);
-            if (distTop <= 4) {
-              const lift = distTop === 0 ? 54 : distTop <= 2 ? 46 : 32;
-              mp.y -= lift;
-            }
-            return mp;
-          });
-          aiChinY = clamp(ovalPts[18] ? ovalPts[18].y : 612, 575, 635);
-          aiFacePath = buildSmoothClosedSvgPath(ovalPts, 1, 1);
+          // 1. Symmetric Parametric Face Morph based on IMG_8599.jpeg proportions
+          const cheekL_lm = pt(234);
+          const cheekR_lm = pt(454);
+          const jawL_lm = pt(172);
+          const jawR_lm = pt(397);
+          const faceWidthPx = Math.hypot(cheekR_lm.x - cheekL_lm.x, cheekR_lm.y - cheekL_lm.y);
+          const jawWidthPx = Math.hypot(jawR_lm.x - jawL_lm.x, jawR_lm.y - jawL_lm.y);
+          const widthScale = clamp((faceWidthPx / Math.max(40, faceH)) / 0.84, 0.94, 1.05);
+          const jawScale = clamp((jawWidthPx / Math.max(30, faceWidthPx)) / 0.78, 0.92, 1.06) * widthScale;
+          const chinDrop = clamp(mapToIcon(chin).y - 610, -10, 10);
+          aiChinY = 612 + chinDrop;
+
+          const sx = (x, s) => (512 + (x - 512) * s).toFixed(1);
+          const sy = (y, d) => (y + d).toFixed(1);
+          aiFacePath = `M ${sx(384, widthScale)} 340
+            C ${sx(384, widthScale)} 278, ${sx(434, widthScale)} 264, 512 264
+            C ${sx(590, widthScale)} 264, ${sx(640, widthScale)} 278, ${sx(640, widthScale)} 340
+            L ${sx(641, widthScale)} 456
+            C ${sx(641, widthScale)} 510, ${sx(625, jawScale)} 556, ${sx(596, jawScale)} ${sy(586, chinDrop)}
+            C ${sx(572, jawScale)} ${sy(608, chinDrop)}, 544 ${sy(612, chinDrop)}, 512 ${sy(612, chinDrop)}
+            C 480 ${sy(612, chinDrop)}, ${sx(452, jawScale)} ${sy(608, chinDrop)}, ${sx(428, jawScale)} ${sy(586, chinDrop)}
+            C ${sx(399, jawScale)} 556, ${sx(383, widthScale)} 510, ${sx(383, widthScale)} 456 Z`;
           detectedFaceShape = 'ai_traced';
 
-          // 2. AI-Traced Hair Silhouette from Neural Hair Mask (class 1) projected to 128x128 icon grid
+          // 2. Hair Classification + Optional Freeform Contour Trace
           const G = 128;
           const hairGridFull = new Uint8Array(G * G);
           const hairGridFront = new Uint8Array(G * G);
           let hairPixelCount = 0;
+          let jawSideHairHits = 0;
+          let shoulderHairHits = 0;
 
           for (let gy = 0; gy < G; gy++) {
             const iy = (gy + 0.5) * (1024 / G);
@@ -862,7 +900,12 @@
                 if (cls === 1) {
                   hairGridFull[gy * G + gx] = 1;
                   hairPixelCount++;
-                  // Front hair layer: bangs / crown / sideburns above ear-midline (y <= 425)
+                  if (iy >= 475 && iy <= 595 && (ix < 395 || ix > 629)) {
+                    jawSideHairHits++;
+                  }
+                  if (iy > 595 && iy <= 740 && (ix < 430 || ix > 594)) {
+                    shoulderHairHits++;
+                  }
                   if (iy <= 425 || (iy <= 465 && (ix < 395 || ix > 629))) {
                     hairGridFront[gy * G + gx] = 1;
                   }
@@ -874,7 +917,6 @@
           if (hairPixelCount > 45) {
             const smoothedBack = smoothBinaryGrid(hairGridFull, G, G, 2);
             const smoothedFront = smoothBinaryGrid(hairGridFront, G, G, 2);
-            // Gently extend upper crown downward by 1 grid cell so hairline overlaps forehead cleanly
             const dilatedFront = new Uint8Array(smoothedFront);
             for (let gy = 1; gy < 46; gy++) {
               for (let gx = 0; gx < G; gx++) {
@@ -885,87 +927,80 @@
             }
             aiHairBackPath = extractSmoothContoursFromMask(smoothedBack, G, G, 16);
             aiHairFrontPath = extractSmoothContoursFromMask(dilatedFront, G, G, 10);
-            if (aiHairBackPath) {
-              detectedHairStyle = 'ai_traced';
+
+            // Pick clean hand-crafted illustration hairstyle matching hair length
+            if (shoulderHairHits >= 35) {
+              detectedHairStyle = 'longwaves';
+            } else if (jawSideHairHits >= 45) {
+              detectedHairStyle = 'bob';
+            } else {
+              detectedHairStyle = 'cowlick';
             }
           } else {
             detectedHairStyle = 'buzz';
           }
 
-          // 3. Landmark-Fitted Eyebrows
-          const leftBrow = [70, 63, 105, 66, 107].map((i) => mapToIcon(pt(i)));
-          const rightBrow = [336, 296, 334, 293, 300].map((i) => mapToIcon(pt(i)));
-          const pathFromOpen = (pts) => {
-            if (pts.length < 2) return '';
-            let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} `;
-            for (let i = 1; i < pts.length - 1; i++) {
-              const mx = ((pts[i].x + pts[i + 1].x) / 2).toFixed(1);
-              const my = ((pts[i].y + pts[i + 1].y) / 2).toFixed(1);
-              d += `Q ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)} ${mx} ${my} `;
-            }
-            const last = pts[pts.length - 1];
-            return d + `L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
-          };
-          const browLift = -8;
-          leftBrow.forEach((p) => (p.y += browLift));
-          rightBrow.forEach((p) => (p.y += browLift));
+          // 3. Symmetric Parametric Eyebrows matching IMG_8599.jpeg weight & curve
+          const browCenterIcon = mapToIcon(avgPts([105, 334]));
+          const browOffsetY = clamp(browCenterIcon.y - 368, -6, 6);
+          const browArch = clamp(getBlend('browInnerUp') * 8, 0, 7);
           aiEyebrowsPath = `
-            <path d="${pathFromOpen(leftBrow)}" fill="none" stroke="#4b4341" stroke-width="11" stroke-linecap="round" />
-            <path d="${pathFromOpen(rightBrow)}" fill="none" stroke="#4b4341" stroke-width="11" stroke-linecap="round" />
+            <path d="M 408 ${(377 + browOffsetY).toFixed(1)} Q 443 ${(362 + browOffsetY - browArch).toFixed(1)} 478 ${(375 + browOffsetY).toFixed(1)}"
+              fill="none" stroke="#4b4341" stroke-width="12.5" stroke-linecap="round" />
+            <path d="M 546 ${(375 + browOffsetY).toFixed(1)} Q 581 ${(362 + browOffsetY - browArch).toFixed(1)} 616 ${(377 + browOffsetY).toFixed(1)}"
+              fill="none" stroke="#4b4341" stroke-width="12.5" stroke-linecap="round" />
           `;
           detectedEyebrowStyle = 'ai_traced';
 
-          // 4. Eyes at normalized iris positions + blink detection
+          // 4. Symmetric Crisp Eyes with blink detection
           const lEyeIcon = mapToIcon(leftEye);
           const rEyeIcon = mapToIcon(rightEye);
+          const halfEyeSpan = clamp((rEyeIcon.x - lEyeIcon.x) / 2, 62, 72);
+          const eyeY = clamp((lEyeIcon.y + rEyeIcon.y) / 2, 422, 434);
+          const lx = (512 - halfEyeSpan).toFixed(1);
+          const rx = (512 + halfEyeSpan).toFixed(1);
           const blinkL = getBlend('eyeBlinkLeft');
           const blinkR = getBlend('eyeBlinkRight');
           const eyeL =
-            blinkL > 0.55
-              ? `<path d="M ${(lEyeIcon.x - 18).toFixed(1)} ${(lEyeIcon.y + 4).toFixed(1)} Q ${lEyeIcon.x.toFixed(1)} ${(lEyeIcon.y - 14).toFixed(1)} ${(lEyeIcon.x + 18).toFixed(1)} ${(lEyeIcon.y + 4).toFixed(1)}" fill="none" stroke="#111314" stroke-width="10" stroke-linecap="round" />`
-              : `<ellipse cx="${lEyeIcon.x.toFixed(1)}" cy="${lEyeIcon.y.toFixed(1)}" rx="11" ry="13.5" fill="#111314" />`;
+            blinkL > 0.58
+              ? `<path d="M ${(512 - halfEyeSpan - 18).toFixed(1)} ${(eyeY + 4).toFixed(1)} Q ${lx} ${(eyeY - 14).toFixed(1)} ${(512 - halfEyeSpan + 18).toFixed(1)} ${(eyeY + 4).toFixed(1)}" fill="none" stroke="#0d0f10" stroke-width="10" stroke-linecap="round" />`
+              : `<ellipse cx="${lx}" cy="${eyeY.toFixed(1)}" rx="11.5" ry="14.5" fill="#0d0f10" />`;
           const eyeR =
-            blinkR > 0.55
-              ? `<path d="M ${(rEyeIcon.x - 18).toFixed(1)} ${(rEyeIcon.y + 4).toFixed(1)} Q ${rEyeIcon.x.toFixed(1)} ${(rEyeIcon.y - 14).toFixed(1)} ${(rEyeIcon.x + 18).toFixed(1)} ${(rEyeIcon.y + 4).toFixed(1)}" fill="none" stroke="#111314" stroke-width="10" stroke-linecap="round" />`
-              : `<ellipse cx="${rEyeIcon.x.toFixed(1)}" cy="${rEyeIcon.y.toFixed(1)}" rx="11" ry="13.5" fill="#111314" />`;
+            blinkR > 0.58
+              ? `<path d="M ${(512 + halfEyeSpan - 18).toFixed(1)} ${(eyeY + 4).toFixed(1)} Q ${rx} ${(eyeY - 14).toFixed(1)} ${(512 + halfEyeSpan + 18).toFixed(1)} ${(eyeY + 4).toFixed(1)}" fill="none" stroke="#0d0f10" stroke-width="10" stroke-linecap="round" />`
+              : `<ellipse cx="${rx}" cy="${eyeY.toFixed(1)}" rx="11.5" ry="14.5" fill="#0d0f10" />`;
           aiEyesSvg = eyeL + eyeR;
           detectedEyeStyle = 'ai_traced';
 
-          // 5. Mouth Expression from mouth corners & jawOpen / smile blendshapes
+          // 5. Organic Curved Smile Expression matching IMG_8599.jpeg
           const mLeft = mapToIcon(pt(61));
           const mRight = mapToIcon(pt(291));
-          const mTop = mapToIcon(pt(13));
-          const mBot = mapToIcon(pt(14));
-          const mouthOpenGap = Math.abs(mBot.y - mTop.y);
+          const halfMouthW = clamp((mRight.x - mLeft.x) / 2, 48, 62);
           const smileScore = (getBlend('mouthSmileLeft') + getBlend('mouthSmileRight')) / 2;
           const jawOpenScore = getBlend('jawOpen');
-          const mCenterY = (mTop.y + mBot.y) / 2;
-          const cornerAvgY = (mLeft.y + mRight.y) / 2;
-          const smileDrop = clamp((mCenterY - cornerAvgY) * 1.4 + smileScore * 22, -6, 36);
+          const mx1 = (512 - halfMouthW).toFixed(1);
+          const mx2 = (512 + halfMouthW).toFixed(1);
+          const cornerY = clamp(518 + chinDrop * 0.35, 512, 526);
+          const depth = clamp(18 + smileScore * 12, 12, 30);
 
-          if (jawOpenScore > 0.14 || mouthOpenGap > 15) {
-            const topY = Math.min(mLeft.y, mRight.y) - 4;
-            const botY = topY + clamp(mouthOpenGap * 1.25 + 16, 24, 50);
+          if (jawOpenScore > 0.36) {
             aiMouthSvg = `
-              <path d="M ${mLeft.x.toFixed(1)} ${mLeft.y.toFixed(1)} Q 512 ${(mLeft.y + 8).toFixed(1)} ${mRight.x.toFixed(1)} ${mRight.y.toFixed(1)} C ${(mRight.x - 12).toFixed(1)} ${botY.toFixed(1)}, ${(mLeft.x + 12).toFixed(1)} ${botY.toFixed(1)}, ${mLeft.x.toFixed(1)} ${mLeft.y.toFixed(1)} Z"
-                fill="#ffffff" stroke="#111314" stroke-width="9" stroke-linejoin="round" />
+              <path d="M ${mx1} ${cornerY.toFixed(1)} Q 512 ${(cornerY + 10).toFixed(1)} ${mx2} ${cornerY.toFixed(1)} C ${(512 + halfMouthW - 10).toFixed(1)} ${(cornerY + 34).toFixed(1)}, ${(512 - halfMouthW + 10).toFixed(1)} ${(cornerY + 34).toFixed(1)}, ${mx1} ${cornerY.toFixed(1)} Z"
+                fill="#ffffff" stroke="#0d0f10" stroke-width="9" stroke-linejoin="round" />
             `;
-            detectedMouthStyle = 'ai_traced';
           } else {
-            const midCtrlY = cornerAvgY + Math.max(10, smileDrop);
             aiMouthSvg = `
-              <path d="M ${mLeft.x.toFixed(1)} ${mLeft.y.toFixed(1)} Q 512 ${midCtrlY.toFixed(1)} ${mRight.x.toFixed(1)} ${mRight.y.toFixed(1)}"
-                fill="none" stroke="#111314" stroke-width="10.5" stroke-linecap="round" />
+              <path d="M ${mx1} ${cornerY.toFixed(1)} C ${(512 - halfMouthW * 0.45).toFixed(1)} ${(cornerY + depth).toFixed(1)}, ${(512 + halfMouthW * 0.45).toFixed(1)} ${(cornerY + depth).toFixed(1)}, ${mx2} ${cornerY.toFixed(1)}"
+                fill="none" stroke="#0d0f10" stroke-width="10.5" stroke-linecap="round" />
             `;
-            detectedMouthStyle = 'ai_traced';
           }
+          detectedMouthStyle = 'ai_traced';
 
-          // 6. Glasses Detection: check class 5 (Accessories) near eyes + nose bridge pixel contrast
+          // 6. Glasses Detection: check class 5 (Accessories) near eyes + nose bridge contrast
           let accNearEyes = 0;
           let bridgeHits = 0;
           const gSamples = [];
           const bridgeTop = pt(168);
-          const bridgeMid = pt(6);
           const bridgeBot = pt(197);
 
           for (let t = 0; t <= 1; t += 0.1) {
@@ -975,30 +1010,28 @@
             const my = clamp(Math.floor((by / H) * maskH), 0, maskH - 1);
             if (maskData[my * maskW + mx] === 5) accNearEyes++;
             const p = getPx(bx, by);
-            if (colorDistance(p, skinRgb) > 48 && luma(p) < skinLum - 20) {
+            if (colorDistance(p, rawSkinRgb) > 48 && luma(p) < skinLum - 20) {
               bridgeHits++;
               gSamples.push(p);
             }
           }
-          // Check outer temple/rim areas beside left & right eye
           for (const idx of [127, 356, 130, 359, 143, 372]) {
             const ep = pt(idx);
             const mx = clamp(Math.floor((ep.x / W) * maskW), 0, maskW - 1);
             const my = clamp(Math.floor((ep.y / H) * maskH), 0, maskH - 1);
             if (maskData[my * maskW + mx] === 5) accNearEyes++;
             const p = getPx(ep.x, ep.y);
-            if (colorDistance(p, skinRgb) > 52 && luma(p) < skinLum - 25) {
+            if (colorDistance(p, rawSkinRgb) > 52 && luma(p) < skinLum - 25) {
               gSamples.push(p);
             }
           }
-          // Also check horizontal scan between inner eye corners (133 -> 362)
           const cL = pt(133);
           const cR = pt(362);
           for (let t = 0.25; t <= 0.75; t += 0.1) {
             const bx = cL.x + (cR.x - cL.x) * t;
             const by = cL.y + (cR.y - cL.y) * t - rawEyeDist * 0.06;
             const p = getPx(bx, by);
-            if (colorDistance(p, skinRgb) > 50 && luma(p) < skinLum - 24) {
+            if (colorDistance(p, rawSkinRgb) > 50 && luma(p) < skinLum - 24) {
               bridgeHits++;
               gSamples.push(p);
             }
@@ -1007,9 +1040,9 @@
           detectedGlasses = accNearEyes >= 2 || bridgeHits >= 3;
           if (detectedGlasses) {
             detectedGlassesStyle = 'roundedSquare';
-            if (gSamples.length) {
-              glassesColor = medianOf(gSamples, REFERENCE_DEFAULTS.glassesColor);
-            }
+            glassesColor = gSamples.length
+              ? harmonizeDarkFill(medianOf(gSamples, REFERENCE_DEFAULTS.glassesColor), 26, REFERENCE_DEFAULTS.glassesColor)
+              : REFERENCE_DEFAULTS.glassesColor;
           }
 
           // 7. Beard / Stubble Detection from cheek-normalized jaw & chin regions
@@ -1036,10 +1069,10 @@
           else if (lipDark >= 2) detectedBeardStyle = 'mustache';
           else detectedBeardStyle = 'none';
 
-          // 8. Outfit Collar Style: check body skin (class 2) V-opening just below chin vs high crewneck
+          // 8. Outfit Collar Style: check body skin (class 2) V-opening & collar shadow
           const chinIcon = mapToIcon(chin);
           let vSkinCount = 0;
-          for (let iy = chinIcon.y + 40; iy <= chinIcon.y + 110; iy += 14) {
+          for (let iy = chinIcon.y + 35; iy <= chinIcon.y + 115; iy += 12) {
             const s = mapFromIcon(512, iy);
             if (s.x >= 0 && s.x < W && s.y >= 0 && s.y < H) {
               const mx = clamp(Math.floor((s.x / W) * maskW), 0, maskW - 1);
@@ -1049,17 +1082,8 @@
               }
             }
           }
-          // Check dark collar folds beside neck (polo collar)
-          let collarContrast = 0;
-          for (const sideX of [445, 579]) {
-            const s1 = mapFromIcon(sideX, chinIcon.y + 40);
-            if (s1.x >= 0 && s1.x < W && s1.y >= 0 && s1.y < H) {
-              const mx = clamp(Math.floor((s1.x / W) * maskW), 0, maskW - 1);
-              const my = clamp(Math.floor((s1.y / H) * maskH), 0, maskH - 1);
-              if (maskData[my * maskW + mx] === 4) collarContrast++;
-            }
-          }
-          detectedOutfitStyle = vSkinCount >= 3 && collarContrast >= 1 ? 'polo' : 'crewneck';
+          const shirtLum = luma(hexToRgb(outfitColor));
+          detectedOutfitStyle = vSkinCount >= 2 && (shirtLum < 70 || detectedHairStyle !== 'longwaves') ? 'polo' : 'crewneck';
         }
 
         setAiStatus('ready', 'Neural AI Ready');
@@ -1347,23 +1371,23 @@
       case 'oval':
         return {
           headPath:
-            'M 386 336 C 386 276, 440 264, 512 264 C 584 264, 638 276, 638 336 L 636 462 C 636 544, 578 614, 512 614 C 446 614, 388 544, 388 462 Z',
+            'M 388 338 C 388 276, 440 264, 512 264 C 584 264, 636 276, 636 338 L 635 462 C 635 544, 578 614, 512 614 C 446 614, 389 544, 389 462 Z',
         };
       case 'chiseled':
         return {
           headPath:
-            'M 380 336 C 380 278, 434 268, 512 268 C 590 268, 644 278, 644 336 L 642 480 L 614 568 C 592 602, 554 614, 512 614 C 470 614, 432 602, 410 568 L 382 480 Z',
+            'M 384 338 C 384 278, 436 264, 512 264 C 588 264, 640 278, 640 338 L 638 480 L 610 568 C 588 602, 552 614, 512 614 C 472 614, 436 602, 414 568 L 386 480 Z',
         };
       case 'softRound':
         return {
           headPath:
-            'M 374 348 C 374 282, 432 266, 512 266 C 592 266, 650 282, 650 348 C 652 468, 634 552, 574 592 C 546 610, 478 610, 450 592 C 390 552, 372 468, 374 348 Z',
+            'M 376 348 C 376 280, 434 264, 512 264 C 590 264, 648 280, 648 348 C 650 468, 632 552, 572 592 C 546 610, 478 610, 452 592 C 392 552, 374 468, 376 348 Z',
         };
       case 'roundedSquare':
       default:
         return {
           headPath:
-            'M 380 340 C 380 284, 434 268, 512 268 C 590 268, 644 284, 644 340 L 644 470 C 644 548, 584 612, 512 612 C 440 612, 380 548, 380 470 Z',
+            'M 384 340 C 384 278, 434 264, 512 264 C 590 264, 640 278, 640 340 L 641 456 C 641 510, 625 556, 596 586 C 572 608, 544 612, 512 612 C 480 612, 452 608, 428 586 C 399 556, 383 510, 383 456 Z',
         };
     }
   }
@@ -1376,17 +1400,19 @@
     }
     if (hairStyle === 'longwaves') {
       return `
-        <path d="M 358 320 C 318 390, 310 540, 332 652 C 344 700, 396 710, 420 676 L 420 340 Z"
+        <path d="M 372 308 C 334 346, 326 426, 332 490 C 314 548, 304 622, 328 686 C 344 714, 396 710, 422 674 L 424 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 666 320 C 706 390, 714 540, 692 652 C 680 700, 628 710, 604 676 L 604 340 Z"
+        <path d="M 652 308 C 690 346, 698 426, 692 490 C 710 548, 720 622, 696 686 C 680 714, 628 710, 602 674 L 600 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
+        <path d="M 352 442 C 338 504, 336 576, 356 646" fill="none" stroke="${ink}" stroke-width="6" stroke-linecap="round" opacity="0.45" />
+        <path d="M 672 442 C 686 504, 688 576, 668 646" fill="none" stroke="${ink}" stroke-width="6" stroke-linecap="round" opacity="0.45" />
       `;
     }
     if (hairStyle === 'bob') {
       return `
-        <path d="M 352 330 C 328 408, 326 518, 354 576 C 366 594, 404 594, 412 568 L 412 340 Z"
+        <path d="M 358 326 C 330 398, 326 510, 354 568 C 368 590, 404 590, 414 564 L 414 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 672 330 C 696 408, 698 518, 670 576 C 658 594, 620 594, 612 568 L 612 340 Z"
+        <path d="M 666 326 C 694 398, 698 510, 670 568 C 656 590, 620 590, 610 564 L 610 340 Z"
           fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
       `;
     }
@@ -1405,71 +1431,75 @@
     switch (hairStyle) {
       case 'buzz':
         return `
-          <path d="M 378 368 C 378 272, 434 236, 512 236 C 590 236, 646 272, 646 368
-                   C 636 330, 602 302, 512 302 C 422 302, 388 330, 378 368 Z"
+          <path d="M 382 372 C 382 270, 434 234, 512 234 C 590 234, 642 270, 642 372
+                   C 632 330, 598 302, 512 302 C 426 302, 392 330, 382 372 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
         `;
       case 'sidepart':
         return `
-          <path d="M 376 420 C 366 346, 372 246, 456 220 C 534 196, 626 226, 648 292
-                   C 660 330, 656 382, 646 420 C 638 362, 624 318, 594 300
-                   C 554 276, 488 294, 428 310 C 402 318, 386 356, 376 420 Z"
+          <path d="M 388 446 C 370 426, 356 392, 358 348 C 360 264, 416 210, 504 210
+                   C 594 210, 666 254, 666 348 C 668 392, 654 426, 636 446
+                   C 626 386, 614 334, 588 310 C 546 276, 482 296, 434 316
+                   C 406 328, 396 384, 388 446 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-          <path d="M 454 226 C 464 252, 482 270, 512 280" fill="none" stroke="${ink}" stroke-width="${Math.max(6, sw - 5)}" stroke-linecap="round" />
+          <path d="M 454 224 C 464 252, 484 270, 516 280" fill="none" stroke="${ink}" stroke-width="${Math.max(6, sw - 5)}" stroke-linecap="round" />
         `;
       case 'spiky':
         return `
-          <path d="M 378 422 C 366 358, 370 296, 388 260 L 378 232 L 420 242 L 434 198 L 474 226
-                   L 510 186 L 542 224 L 584 196 L 598 242 L 638 228 L 628 264
-                   C 650 298, 656 358, 646 422
-                   C 636 356, 620 310, 588 302 C 546 292, 478 292, 436 302
-                   C 404 310, 388 356, 378 422 Z"
+          <path d="M 388 446 C 368 424, 358 378, 362 326 C 364 294, 376 272, 386 256
+                   L 378 232 L 420 242 L 434 198 L 474 226 L 510 186 L 542 224
+                   L 584 196 L 598 242 L 638 228 L 628 264
+                   C 650 296, 666 358, 636 446
+                   C 626 376, 616 322, 588 308 C 546 294, 478 294, 436 308
+                   C 408 322, 398 376, 388 446 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
         `;
       case 'curly':
         return `
-          <path d="M 376 426 C 350 388, 352 332, 372 300 C 360 264, 384 222, 426 218
+          <path d="M 386 446 C 354 406, 352 346, 372 302 C 360 264, 384 222, 426 218
                    C 444 188, 490 182, 514 202 C 542 180, 588 188, 602 220
-                   C 644 222, 666 266, 652 302 C 674 334, 672 390, 646 426
-                   C 638 366, 622 322, 588 310 C 540 294, 484 294, 436 310
-                   C 402 322, 384 366, 376 426 Z"
+                   C 644 222, 666 266, 652 302 C 674 346, 670 406, 638 446
+                   C 626 378, 616 326, 584 312 C 538 296, 486 296, 440 312
+                   C 408 326, 396 378, 386 446 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
         `;
       case 'pompadour':
         return `
-          <path d="M 378 424 C 366 354, 372 288, 396 248 C 424 188, 516 170, 594 198
-                   C 654 220, 668 294, 646 424
-                   C 636 356, 622 312, 594 298 C 544 274, 474 282, 432 304
-                   C 404 318, 388 358, 378 424 Z"
+          <path d="M 388 446 C 368 416, 358 344, 378 278 C 406 198, 506 170, 592 198
+                   C 654 220, 670 318, 636 446
+                   C 626 374, 616 322, 592 304 C 544 278, 476 286, 434 308
+                   C 408 322, 398 376, 388 446 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-          <path d="M 432 238 C 482 214, 548 214, 590 240" fill="none" stroke="${ink}" stroke-width="${Math.max(5, sw - 6)}" stroke-linecap="round" opacity="0.55" />
+          <path d="M 432 238 C 482 214, 548 214, 590 240" fill="none" stroke="${ink}" stroke-width="${Math.max(5, sw - 6)}" stroke-linecap="round" opacity="0.5" />
         `;
       case 'longwaves':
         return `
-          <path d="M 374 422 C 364 334, 382 232, 474 212 C 538 198, 622 224, 646 300
-                   C 656 336, 654 382, 648 422
-                   C 634 352, 608 308, 558 296 C 504 284, 430 308, 398 346
-                   C 384 364, 378 392, 374 422 Z"
+          <path d="M 384 446 C 368 386, 372 282, 446 226 C 506 184, 608 210, 642 284
+                   C 662 328, 658 394, 640 446
+                   C 630 382, 614 334, 578 310 C 546 290, 514 294, 488 316
+                   C 464 336, 432 328, 412 346 C 396 364, 390 400, 384 446 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
         `;
       case 'bob':
         return `
-          <path d="M 374 422 C 366 336, 382 228, 512 214 C 642 228, 658 336, 648 422
-                   C 636 358, 616 324, 578 320 L 446 320 C 408 324, 386 358, 374 422 Z"
+          <path d="M 384 446 C 366 368, 378 228, 512 214 C 646 228, 658 368, 640 446
+                   C 628 372, 612 324, 576 318 L 448 318 C 412 324, 396 372, 384 446 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
         `;
       case 'cowlick':
       default:
         return `
-          <path d="M 378 424
-                   C 368 358, 370 296, 396 254
-                   L 382 236 L 408 242 L 404 214 L 430 232
-                   C 456 218, 486 214, 514 214
-                   C 588 214, 648 258, 652 332
-                   C 654 366, 650 398, 644 424
-                   C 634 356, 620 310, 594 302
-                   C 548 294, 476 294, 430 302
-                   C 404 310, 388 356, 378 424 Z"
+          <path d="M 388 446
+                   C 374 426, 360 398, 358 360
+                   C 356 320, 366 286, 394 256
+                   L 382 246 L 408 242 L 427 217 L 442 229
+                   C 472 214, 536 212, 588 232
+                   C 634 250, 666 296, 666 360
+                   C 666 398, 652 426, 636 446
+                   C 626 390, 616 334, 594 314
+                   C 570 298, 540 298, 512 298
+                   C 484 298, 454 298, 430 314
+                   C 408 334, 398 390, 388 446 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round" />
         `;
     }
@@ -1482,29 +1512,29 @@
     switch (style) {
       case 'arched':
         return `
-          <path d="M 406 382 Q 444 354 480 374" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
-          <path d="M 544 374 Q 580 354 618 382" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
+          <path d="M 406 382 Q 444 354 480 374" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
+          <path d="M 544 374 Q 580 354 618 382" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
         `;
       case 'straight':
         return `
-          <path d="M 406 376 L 480 376" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
-          <path d="M 544 376 L 618 376" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
+          <path d="M 406 376 L 480 376" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
+          <path d="M 544 376 L 618 376" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
         `;
       case 'relaxed':
         return `
-          <path d="M 408 380 Q 444 370 478 378" fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round" />
-          <path d="M 546 378 Q 580 370 616 380" fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round" />
+          <path d="M 408 380 Q 444 370 478 378" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
+          <path d="M 546 378 Q 580 370 616 380" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
         `;
       case 'raised':
         return `
-          <path d="M 406 372 Q 444 352 480 368" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
-          <path d="M 544 376 Q 580 368 618 378" fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" />
+          <path d="M 406 372 Q 444 352 480 368" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
+          <path d="M 544 376 Q 580 368 618 378" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
         `;
       case 'thickRounded':
       default:
         return `
-          <path d="M 408 378 Q 444 364 478 374" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
-          <path d="M 546 374 Q 580 364 616 378" fill="none" stroke="${color}" stroke-width="12" stroke-linecap="round" />
+          <path d="M 408 377 Q 443 363 478 375" fill="none" stroke="${color}" stroke-width="12.5" stroke-linecap="round" />
+          <path d="M 546 375 Q 581 363 616 377" fill="none" stroke="${color}" stroke-width="12.5" stroke-linecap="round" />
         `;
     }
   }
@@ -1521,7 +1551,7 @@
         `;
       case 'wink':
         return `
-          <ellipse cx="445" cy="428" rx="11" ry="14" fill="${ink}" />
+          <ellipse cx="445" cy="428" rx="11.5" ry="14.5" fill="${ink}" />
           <path d="M 560 432 Q 579 414 598 432" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />
         `;
       case 'focused':
@@ -1539,8 +1569,8 @@
       case 'dots':
       default:
         return `
-          <ellipse cx="445" cy="428" rx="11" ry="14" fill="${ink}" />
-          <ellipse cx="579" cy="428" rx="11" ry="14" fill="${ink}" />
+          <ellipse cx="445" cy="428" rx="11.5" ry="14.5" fill="${ink}" />
+          <ellipse cx="579" cy="428" rx="11.5" ry="14.5" fill="${ink}" />
         `;
     }
   }
@@ -1551,10 +1581,10 @@
       case 'round':
         return `
           <g fill="none" stroke="${color}" stroke-width="10" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="364" y1="418" x2="394" y2="424" />
-            <line x1="660" y1="418" x2="630" y2="424" />
-            <circle cx="444" cy="430" r="50" fill="rgba(255,255,255,0.05)" />
-            <circle cx="580" cy="430" r="50" fill="rgba(255,255,255,0.05)" />
+            <line x1="364" y1="416" x2="394" y2="424" />
+            <line x1="660" y1="416" x2="630" y2="424" />
+            <circle cx="444" cy="430" r="50" fill="rgba(255,255,255,0.03)" />
+            <circle cx="580" cy="430" r="50" fill="rgba(255,255,255,0.03)" />
             <path d="M 494 424 Q 512 414 530 424" />
           </g>
         `;
@@ -1563,8 +1593,8 @@
           <g fill="none" stroke="${color}" stroke-width="14" stroke-linecap="round" stroke-linejoin="round">
             <line x1="362" y1="406" x2="388" y2="412" stroke-width="12" />
             <line x1="662" y1="406" x2="636" y2="412" stroke-width="12" />
-            <path d="M 386 394 L 496 396 C 496 446, 482 470, 442 470 C 400 470, 386 446, 386 394 Z" fill="rgba(255,255,255,0.04)" />
-            <path d="M 528 396 L 638 394 C 638 446, 624 470, 582 470 C 542 470, 528 446, 528 396 Z" fill="rgba(255,255,255,0.04)" />
+            <path d="M 386 394 L 496 396 C 496 446, 482 470, 442 470 C 400 470, 386 446, 386 394 Z" fill="rgba(255,255,255,0.03)" />
+            <path d="M 528 396 L 638 394 C 638 446, 624 470, 582 470 C 542 470, 528 446, 528 396 Z" fill="rgba(255,255,255,0.03)" />
             <path d="M 496 404 L 528 404" />
           </g>
         `;
@@ -1573,8 +1603,8 @@
           <g fill="none" stroke="${color}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round">
             <line x1="364" y1="414" x2="388" y2="418" />
             <line x1="660" y1="414" x2="636" y2="418" />
-            <path d="M 388 402 C 424 394, 474 398, 496 410 C 496 458, 468 480, 434 478 C 400 476, 386 446, 388 402 Z" fill="rgba(255,255,255,0.05)" />
-            <path d="M 636 402 C 600 394, 550 398, 528 410 C 528 458, 556 480, 590 478 C 624 476, 638 446, 636 402 Z" fill="rgba(255,255,255,0.05)" />
+            <path d="M 388 402 C 424 394, 474 398, 496 410 C 496 458, 468 480, 434 478 C 400 476, 386 446, 388 402 Z" fill="rgba(255,255,255,0.03)" />
+            <path d="M 636 402 C 600 394, 550 398, 528 410 C 528 458, 556 480, 590 478 C 624 476, 638 446, 636 402 Z" fill="rgba(255,255,255,0.03)" />
             <line x1="484" y1="402" x2="540" y2="402" />
             <path d="M 496 414 Q 512 408 528 414" />
           </g>
@@ -1584,20 +1614,20 @@
           <g fill="none" stroke="${color}" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round">
             <line x1="364" y1="418" x2="390" y2="424" />
             <line x1="660" y1="418" x2="634" y2="424" />
-            <rect x="390" y="396" width="106" height="70" rx="18" fill="rgba(255,255,255,0.06)" />
-            <rect x="528" y="396" width="106" height="70" rx="18" fill="rgba(255,255,255,0.06)" />
+            <rect x="390" y="396" width="106" height="70" rx="18" fill="rgba(255,255,255,0.05)" />
+            <rect x="528" y="396" width="106" height="70" rx="18" fill="rgba(255,255,255,0.05)" />
             <path d="M 496 416 Q 512 408 528 416" />
           </g>
         `;
       case 'roundedSquare':
       default:
         return `
-          <g fill="none" stroke="${color}" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M 362 406 L 390 416" stroke-width="10" />
-            <path d="M 662 406 L 634 416" stroke-width="10" />
-            <rect x="389" y="394" width="107" height="76" rx="22" fill="rgba(255,255,255,0.04)" />
-            <rect x="528" y="394" width="107" height="76" rx="22" fill="rgba(255,255,255,0.04)" />
-            <path d="M 496 412 Q 512 404 528 412" />
+          <g fill="none" stroke="${color}" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M 360 408 L 389 415" stroke-width="11" />
+            <path d="M 664 408 L 635 415" stroke-width="11" />
+            <path d="M 388 408 C 402 396, 476 396, 492 408 C 498 424, 496 456, 482 466 C 462 476, 418 476, 400 464 C 386 454, 384 426, 388 408 Z" fill="rgba(255,255,255,0.025)" />
+            <path d="M 532 408 C 548 396, 622 396, 636 408 C 640 426, 638 454, 624 464 C 606 476, 562 476, 542 466 C 528 456, 526 424, 532 408 Z" fill="rgba(255,255,255,0.025)" />
+            <path d="M 495 413 Q 512 403 529 413" stroke-width="11.5" />
           </g>
         `;
     }
@@ -1606,12 +1636,12 @@
   function renderNose(style, ink) {
     switch (style) {
       case 'button':
-        return `<path d="M 499 476 Q 512 488 525 476" fill="none" stroke="${ink}" stroke-width="9" stroke-linecap="round" />`;
+        return `<path d="M 499 476 Q 512 488 525 476" fill="none" stroke="${ink}" stroke-width="9.5" stroke-linecap="round" />`;
       case 'angled':
-        return `<path d="M 508 424 L 494 476 L 516 482" fill="none" stroke="${ink}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" />`;
+        return `<path d="M 508 424 L 494 476 L 516 482" fill="none" stroke="${ink}" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" />`;
       case 'hook':
       default:
-        return `<path d="M 497 434 C 492 452, 483 468, 484 478 C 485 488, 502 490, 514 486" fill="none" stroke="${ink}" stroke-width="9.5" stroke-linecap="round" />`;
+        return `<path d="M 497 434 C 492 452, 482 470, 484 480 C 486 489, 502 490, 514 486" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />`;
     }
   }
 
@@ -1633,7 +1663,7 @@
         `;
       case 'smile':
       default:
-        return `<path d="M 456 516 Q 512 540 568 516" fill="none" stroke="${ink}" stroke-width="10.5" stroke-linecap="round" />`;
+        return `<path d="M 456 518 C 480 538, 544 538, 568 518" fill="none" stroke="${ink}" stroke-width="10.5" stroke-linecap="round" />`;
     }
   }
 
@@ -1650,9 +1680,9 @@
         return '';
       case 'full':
         return wrap(`
-          <path d="M 380 468 C 384 548, 438 614, 512 614 C 586 614, 640 548, 644 468
-                   C 634 494, 616 510, 586 508 C 562 506, 548 494, 512 494
-                   C 476 494, 462 506, 438 508 C 408 510, 390 494, 380 468 Z"
+          <path d="M 384 468 C 388 548, 440 612, 512 612 C 584 612, 636 548, 640 468
+                   C 630 494, 614 510, 586 508 C 562 506, 548 494, 512 494
+                   C 476 494, 462 506, 438 508 C 410 510, 394 494, 384 468 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
         `);
       case 'mustache':
@@ -1663,17 +1693,17 @@
         `;
       case 'goatee':
         return wrap(`
-          <path d="M 464 554 C 470 598, 492 614, 512 614 C 532 614, 554 598, 560 554
+          <path d="M 464 554 C 470 598, 492 612, 512 612 C 532 612, 554 598, 560 554
                    C 542 562, 482 562, 464 554 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="8" stroke-linejoin="round" />
         `);
       case 'stubble':
       default:
         return wrap(`
-          <path d="M 434 584 L 443 595 L 452 585 L 461 598 L 470 587 L 479 601 L 489 589
-                   L 498 602 L 508 590 L 516 602 L 526 590 L 535 601 L 544 589 L 554 598
-                   L 563 586 L 572 595 L 590 584
-                   C 568 608, 540 614, 512 614 C 484 614, 456 608, 434 584 Z"
+          <path d="M 436 586 L 444 596 L 453 586 L 462 598 L 471 588 L 480 601 L 490 589
+                   L 499 602 L 508 590 L 516 602 L 526 590 L 535 601 L 544 589 L 554 598
+                   L 563 587 L 572 596 L 588 586
+                   C 566 608, 540 612, 512 612 C 484 612, 458 608, 436 586 Z"
             fill="${hairColor}" />
         `);
     }
@@ -1681,26 +1711,26 @@
 
   function renderOutfitAndLimbs(stateObj) {
     const { skinColor, outfitStyle, outfitColor, outlineColor: ink, outlineWidth: sw } = stateObj;
-    const shadowSkin = shadeColor(skinColor, 0.83, 6);
-    const shirtTrim = shadeColor(outfitColor, 1.18, 2);
+    const shadowSkin = shadeColor(skinColor, 0.84, 5);
+    const shirtTrim = shadeColor(outfitColor, 1.07, 1);
 
     const armsAndNeck = `
       <defs>
-        <clipPath id="clip-neck"><path d="M 440 586 L 584 586 L 584 712 L 440 712 Z" /></clipPath>
+        <clipPath id="clip-neck"><path d="M 442 586 L 582 586 L 582 712 L 442 712 Z" /></clipPath>
         <clipPath id="clip-arm-l"><path d="M 248 855 L 336 855 L 328 1030 L 236 1030 Z" /></clipPath>
         <clipPath id="clip-arm-r"><path d="M 688 855 L 776 855 L 788 1030 L 696 1030 Z" /></clipPath>
       </defs>
       <path d="M 250 858 L 335 858 L 327 1030 L 236 1030 Z" fill="${skinColor}" />
-      <path d="M 244 855 C 272 874, 308 876, 338 866 L 338 898 C 304 906, 270 902, 240 886 Z" fill="${shadowSkin}" clip-path="url(#clip-arm-l)" />
+      <path d="M 244 855 C 272 874, 308 876, 338 866 L 338 896 C 304 904, 270 900, 240 886 Z" fill="${shadowSkin}" clip-path="url(#clip-arm-l)" />
       <path d="M 250 858 L 236 1030 M 335 858 L 327 1030" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
 
       <path d="M 689 858 L 774 858 L 788 1030 L 697 1030 Z" fill="${skinColor}" />
-      <path d="M 686 866 C 716 876, 752 874, 780 855 L 784 886 C 754 902, 720 906, 686 898 Z" fill="${shadowSkin}" clip-path="url(#clip-arm-r)" />
+      <path d="M 686 866 C 716 876, 752 874, 780 855 L 784 886 C 754 900, 720 904, 686 896 Z" fill="${shadowSkin}" clip-path="url(#clip-arm-r)" />
       <path d="M 689 858 L 697 1030 M 774 858 L 788 1030" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
 
-      <path d="M 442 586 L 582 586 L 582 708 L 442 708 Z" fill="${skinColor}" />
-      <path d="M 438 592 C 472 624, 552 624, 586 592 L 586 644 C 546 664, 478 664, 438 644 Z" fill="${shadowSkin}" clip-path="url(#clip-neck)" />
-      <path d="M 442 590 L 442 630 M 582 590 L 582 630" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
+      <path d="M 444 586 L 580 586 L 580 708 L 444 708 Z" fill="${skinColor}" />
+      <path d="M 440 592 C 474 624, 550 624, 584 592 L 584 644 C 546 664, 478 664, 440 644 Z" fill="${shadowSkin}" clip-path="url(#clip-neck)" />
+      <path d="M 444 590 L 444 632 M 580 590 L 580 632" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
     `;
 
     let shirt = '';
@@ -1747,16 +1777,28 @@
         <line x1="686" y1="818" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
       `;
     } else {
+      // Polo Shirt matching IMG_8599.jpeg exact collar flaps, curved placket, and sleeve creases
       shirt = `
-        <path d="M 438 602 L 512 694 L 586 602 C 648 624, 712 650, 740 694 L 788 850 C 754 866, 712 868, 686 858 L 690 1030 L 334 1030 L 338 858 C 312 868, 270 866, 236 850 L 284 694 C 312 650, 376 624, 438 602 Z"
+        <path d="M 438 602 L 512 694 L 586 602 C 648 626, 712 650, 740 694 L 788 852 C 754 868, 712 870, 686 860 L 690 1030 L 334 1030 L 338 860 C 312 870, 270 868, 236 852 L 284 694 C 312 650, 376 626, 438 602 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 244 834 C 274 848, 308 850, 338 842" fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
-        <path d="M 780 834 C 750 848, 716 850, 686 842" fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
-        <line x1="338" y1="812" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
-        <line x1="686" y1="812" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
-        <rect x="490" y="672" width="36" height="134" rx="8" fill="${shirtTrim}" stroke="${ink}" stroke-width="7" />
-        <path d="M 438 590 C 414 612, 410 644, 422 678 L 494 698 C 482 666, 464 624, 444 590 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        <path d="M 586 590 C 610 612, 614 644, 602 678 L 530 698 C 542 666, 560 624, 580 590 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+        <!-- Sleeve Cuff Bands -->
+        <path d="M 244 834 C 274 848, 308 850, 338 842" fill="none" stroke="${ink}" stroke-width="7.5" stroke-linecap="round" />
+        <path d="M 780 834 C 750 848, 716 850, 686 842" fill="none" stroke="${ink}" stroke-width="7.5" stroke-linecap="round" />
+        <!-- Diagonal Shoulder & Armpit Sleeve Seams -->
+        <path d="M 300 684 L 312 708" fill="none" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
+        <path d="M 724 684 L 712 708" fill="none" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
+        <path d="M 326 738 L 344 872" fill="none" stroke="${ink}" stroke-width="11" stroke-linecap="round" />
+        <path d="M 698 738 L 680 872" fill="none" stroke="${ink}" stroke-width="11" stroke-linecap="round" />
+        <line x1="336" y1="866" x2="332" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
+        <line x1="688" y1="866" x2="692" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
+        <!-- Curved Center Placket -->
+        <path d="M 498 684 C 494 718, 492 758, 492 808 L 528 808 C 528 758, 530 718, 534 684 Z"
+          fill="${shirtTrim}" stroke="${ink}" stroke-width="7" stroke-linejoin="round" />
+        <!-- Left & Right Polo Collar Flaps -->
+        <path d="M 426 588 C 406 614, 404 652, 434 714 L 494 684 L 444 592 Z"
+          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+        <path d="M 598 588 C 618 614, 620 652, 590 714 L 530 684 L 580 592 Z"
+          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
       `;
     }
 
@@ -1820,14 +1862,14 @@
           ${renderOutfitAndLimbs(stateObj)}
 
           <!-- Ears -->
-          <path d="M 384 422 C 344 416, 336 456, 348 486 C 356 504, 376 512, 390 500 Z"
+          <path d="M 388 424 C 348 412, 336 446, 344 478 C 350 502, 372 510, 392 496 Z"
             fill="${stateObj.skinColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-          <path d="M 368 446 C 356 446, 356 480, 368 482"
+          <path d="M 372 444 C 354 440, 353 476, 370 484"
             fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
 
-          <path d="M 640 422 C 680 416, 688 456, 676 486 C 668 504, 648 512, 634 500 Z"
+          <path d="M 636 424 C 676 412, 688 446, 680 478 C 674 502, 652 510, 632 496 Z"
             fill="${stateObj.skinColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-          <path d="M 656 446 C 668 446, 668 480, 656 482"
+          <path d="M 652 444 C 670 440, 671 476, 654 484"
             fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
 
           <!-- Head Base -->
