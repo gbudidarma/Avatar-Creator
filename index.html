@@ -1,0 +1,388 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Avatar Vector Studio — Photo to Bold-Outline Vector Avatar Icon</title>
+  <meta name="description" content="Convert any uploaded portrait photo into a clean flat bold-outline vector avatar icon with customizable background color, glasses, hair, facial hair, and SVG/PNG export." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-group">
+        <div class="brand-mark" id="brand-logo-icon" aria-hidden="true"></div>
+        <div class="brand-title-wrap">
+          <h1>Avatar Vector Studio</h1>
+          <p class="brand-subtitle">Photo-to-Vector Icon Generator &amp; Custom Background Studio</p>
+        </div>
+      </div>
+
+      <div class="mode-switcher" role="tablist" aria-label="Render Mode">
+        <button id="mode-vector-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">Vector SVG Studio</button>
+        <button id="mode-cutout-btn" class="mode-btn" type="button" role="tab" aria-selected="false">Photo Cutout &amp; Vectorize</button>
+      </div>
+
+      <div class="header-actions">
+        <button id="randomize-btn" class="btn btn-sm" type="button">Randomize</button>
+        <button id="reset-ref-btn" class="btn btn-sm" type="button">Reset to Reference</button>
+        <button id="header-download-png-btn" class="btn btn-primary btn-sm" type="button">Export PNG</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- Left Column: Sticky Avatar Preview Stage & Background Dock -->
+    <section class="stage-column" aria-label="Avatar Preview and Background Controls">
+      <div class="panel">
+        <div class="stage-header">
+          <span class="stage-label" id="stage-mode-label">Live Vector SVG (1024×1024)</span>
+          <div class="stage-toggles">
+            <button id="compare-toggle-btn" class="toggle-chip" type="button" aria-pressed="false">Compare Photo</button>
+          </div>
+        </div>
+
+        <div class="preview-frame-outer" id="preview-frame-outer">
+          <div class="preview-render-box" id="preview-svg-box"></div>
+          <div class="preview-render-box hidden" id="preview-canvas-box">
+            <canvas id="cutout-canvas" width="1024" height="1024"></canvas>
+          </div>
+
+          <div class="compare-overlay hidden" id="compare-overlay">
+            <div class="compare-left">
+              <img id="compare-source-img" alt="Uploaded source photo comparison" />
+              <span class="compare-badge left">Uploaded Photo</span>
+            </div>
+            <span class="compare-badge right">Vector Output</span>
+          </div>
+
+          <div class="source-thumb-pill" id="source-thumb-pill">
+            <img id="source-thumb-img" alt="Active uploaded picture thumbnail" />
+            <span id="source-thumb-name">IMG_8599.jpeg</span>
+          </div>
+        </div>
+
+        <div class="shape-row">
+          <span class="samples-label">Icon Shape</span>
+          <div class="shape-pills" id="shape-pills">
+            <button class="shape-pill active" type="button" data-shape="square">Square</button>
+            <button class="shape-pill" type="button" data-shape="squircle">Squircle</button>
+            <button class="shape-pill" type="button" data-shape="rounded">Rounded</button>
+            <button class="shape-pill" type="button" data-shape="circle">Circle</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Instant Background Color Dock -->
+      <div class="panel">
+        <div class="dock-title-row">
+          <h2>Custom Background Color</h2>
+          <div class="bg-mode-tabs" role="tablist" aria-label="Background Type">
+            <button id="bg-type-solid" class="bg-mode-tab active" type="button">Solid</button>
+            <button id="bg-type-gradient" class="bg-mode-tab" type="button">Gradient</button>
+            <button id="bg-type-transparent" class="bg-mode-tab" type="button">Transparent</button>
+          </div>
+        </div>
+
+        <div id="bg-solid-controls">
+          <div class="color-input-row">
+            <input id="bg-color-picker" class="color-swatch-picker" type="color" value="#0e797f" aria-label="Background color picker" />
+            <input id="bg-hex-input" class="hex-input" type="text" value="#0E797F" maxlength="7" aria-label="Background hex color" />
+            <button id="bg-reset-teal-btn" class="btn btn-sm" type="button">Original Teal</button>
+          </div>
+
+          <div class="swatch-grid" id="bg-swatch-grid"></div>
+
+          <div class="hsl-sliders">
+            <label class="slider-row" for="bg-hue-slider">
+              <span>Hue</span>
+              <input id="bg-hue-slider" type="range" min="0" max="360" value="183" />
+              <span class="slider-val" id="bg-hue-val">183°</span>
+            </label>
+            <label class="slider-row" for="bg-sat-slider">
+              <span>Saturation</span>
+              <input id="bg-sat-slider" type="range" min="0" max="100" value="80" />
+              <span class="slider-val" id="bg-sat-val">80%</span>
+            </label>
+            <label class="slider-row" for="bg-light-slider">
+              <span>Lightness</span>
+              <input id="bg-light-slider" type="range" min="5" max="95" value="28" />
+              <span class="slider-val" id="bg-light-val">28%</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="bg-gradient-controls" class="gradient-controls hidden">
+          <div class="gradient-pickers">
+            <label class="gradient-stop">
+              <input id="grad-color-1" type="color" value="#0e797f" />
+              <span>Start Color</span>
+            </label>
+            <label class="gradient-stop">
+              <input id="grad-color-2" type="color" value="#1d3557" />
+              <span>End Color</span>
+            </label>
+          </div>
+          <label class="slider-row" for="grad-angle-slider">
+            <span>Angle</span>
+            <input id="grad-angle-slider" type="range" min="0" max="360" value="135" />
+            <span class="slider-val" id="grad-angle-val">135°</span>
+          </label>
+        </div>
+
+        <div id="bg-transparent-note" class="card-caption hidden">
+          Transparent PNG/SVG background enabled — ideal for profile overlays, stickers, and UI badges.
+        </div>
+      </div>
+    </section>
+
+    <!-- Right Column: Photo Upload, Analyzer, Trait Customizer, Export -->
+    <section class="controls-column" aria-label="Photo Upload and Avatar Customization">
+      <!-- Card 1: Upload Picture & Auto-Generate -->
+      <article class="panel">
+        <div class="card-header">
+          <div>
+            <h2>1. Upload Picture</h2>
+            <p class="card-caption">Upload any portrait photo to extract colors &amp; facial traits into a clean vector avatar icon.</p>
+          </div>
+          <button id="reapply-analysis-btn" class="btn btn-sm" type="button">Re-apply Photo Traits</button>
+        </div>
+
+        <div class="upload-grid">
+          <div class="dropzone" id="photo-dropzone" tabindex="0" role="button" aria-label="Upload picture dropzone">
+            <div class="dropzone-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="17 8 12 3 7 8" />
+                <line x1="12" y1="3" x2="12" y2="15" />
+              </svg>
+            </div>
+            <div class="dropzone-text">
+              <strong>Drop your picture here or click to upload</strong>
+              <span>Supports JPG, PNG, WebP — processed 100% locally in your browser</span>
+            </div>
+            <input id="photo-file-input" type="file" accept="image/*" class="hidden" />
+          </div>
+
+          <div class="upload-actions-col">
+            <button id="browse-photo-btn" class="btn btn-primary" type="button">Choose File</button>
+            <button id="webcam-open-btn" class="btn" type="button">Take Selfie</button>
+          </div>
+        </div>
+
+        <div class="samples-bar" id="samples-bar">
+          <span class="samples-label">Try sample photos:</span>
+        </div>
+
+        <div class="analysis-box" id="analysis-readout">
+          <div class="analysis-chips" id="analysis-chips"></div>
+          <span class="card-caption" id="analysis-summary-text">Analyzed photo traits applied</span>
+        </div>
+      </article>
+
+      <!-- Card 2A: Modular Vector SVG Customizer -->
+      <article class="panel" id="vector-customizer-panel">
+        <div class="card-header">
+          <div>
+            <h2>2. Customize Vector Avatar Icon</h2>
+            <p class="card-caption">Fine-tune bold-outline SVG traits while keeping the minimalist icon style.</p>
+          </div>
+        </div>
+
+        <div class="tabs-nav" role="tablist" aria-label="Avatar Feature Tabs">
+          <button class="tab-btn active" type="button" data-tab="hair-head" role="tab" aria-selected="true">Hair &amp; Head</button>
+          <button class="tab-btn" type="button" data-tab="eyes-glasses" role="tab" aria-selected="false">Eyes &amp; Glasses</button>
+          <button class="tab-btn" type="button" data-tab="face-beard" role="tab" aria-selected="false">Face &amp; Beard</button>
+          <button class="tab-btn" type="button" data-tab="outfit-frame" role="tab" aria-selected="false">Outfit &amp; Line</button>
+        </div>
+
+        <!-- Tab: Hair & Head -->
+        <div class="tab-panel active" id="tab-hair-head">
+          <div class="control-section">
+            <h3>Hairstyle</h3>
+            <div class="option-grid" id="hair-style-grid"></div>
+          </div>
+          <div class="control-section">
+            <h3>Hair Color</h3>
+            <div class="inline-color-bar" id="hair-color-bar"></div>
+          </div>
+          <div class="control-section">
+            <h3>Face Shape</h3>
+            <div class="option-grid" id="face-shape-grid"></div>
+          </div>
+          <div class="control-section">
+            <h3>Skin Tone</h3>
+            <div class="inline-color-bar" id="skin-color-bar"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Eyes & Glasses -->
+        <div class="tab-panel" id="tab-eyes-glasses">
+          <div class="control-section">
+            <h3>Glasses Frame</h3>
+            <div class="option-grid" id="glasses-style-grid"></div>
+          </div>
+          <div class="control-section">
+            <h3>Glasses Frame Color</h3>
+            <div class="inline-color-bar" id="glasses-color-bar"></div>
+          </div>
+          <div class="control-section">
+            <h3>Eyebrows</h3>
+            <div class="option-grid" id="eyebrow-style-grid"></div>
+          </div>
+          <div class="control-section">
+            <h3>Eye Expression</h3>
+            <div class="option-grid" id="eye-style-grid"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Face & Beard -->
+        <div class="tab-panel" id="tab-face-beard">
+          <div class="control-section">
+            <h3>Facial Hair / Stubble</h3>
+            <div class="option-grid" id="beard-style-grid"></div>
+          </div>
+          <div class="control-section">
+            <h3>Mouth Expression</h3>
+            <div class="option-grid" id="mouth-style-grid"></div>
+          </div>
+          <div class="control-section">
+            <h3>Nose Style</h3>
+            <div class="option-grid" id="nose-style-grid"></div>
+          </div>
+        </div>
+
+        <!-- Tab: Outfit & Line -->
+        <div class="tab-panel" id="tab-outfit-frame">
+          <div class="control-section">
+            <h3>Outfit Style</h3>
+            <div class="option-grid" id="outfit-style-grid"></div>
+          </div>
+          <div class="control-section">
+            <h3>Outfit Color</h3>
+            <div class="inline-color-bar" id="outfit-color-bar"></div>
+          </div>
+          <div class="control-section">
+            <h3>Vector Line &amp; Framing</h3>
+            <div class="hsl-sliders">
+              <label class="slider-row" for="outline-width-slider">
+                <span>Outline</span>
+                <input id="outline-width-slider" type="range" min="8" max="18" value="13" />
+                <span class="slider-val" id="outline-width-val">13px</span>
+              </label>
+              <label class="slider-row" for="avatar-scale-slider">
+                <span>Scale</span>
+                <input id="avatar-scale-slider" type="range" min="80" max="115" value="100" />
+                <span class="slider-val" id="avatar-scale-val">100%</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </article>
+
+      <!-- Card 2B: Photo Cutout & Vectorizer Controls -->
+      <article class="panel hidden" id="cutout-controls-panel">
+        <div class="card-header">
+          <div>
+            <h2>2. Direct Photo Cutout &amp; Vectorize</h2>
+            <p class="card-caption">Remove the original photo background and apply flat cel-shaded vector ink styling.</p>
+          </div>
+        </div>
+
+        <div class="cutout-controls">
+          <div class="switch-row">
+            <div>
+              <strong>Remove Original Background</strong>
+              <span>Flood-fills from photo borders and strips color fringes from dark outlines</span>
+            </div>
+            <label class="toggle-switch">
+              <input id="cutout-remove-bg-toggle" type="checkbox" checked />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <label class="slider-row" for="cutout-tolerance-slider">
+            <span>BG Cutoff</span>
+            <input id="cutout-tolerance-slider" type="range" min="10" max="85" value="42" />
+            <span class="slider-val" id="cutout-tolerance-val">42</span>
+          </label>
+
+          <label class="slider-row" for="cutout-feather-slider">
+            <span>Edge Clean</span>
+            <input id="cutout-feather-slider" type="range" min="0" max="10" value="4" />
+            <span class="slider-val" id="cutout-feather-val">4px</span>
+          </label>
+
+          <div class="switch-row">
+            <div>
+              <strong>Cel-Shade Vectorize Filter</strong>
+              <span>Simplifies photo shading into flat color regions with crisp comic ink outlines</span>
+            </div>
+            <label class="toggle-switch">
+              <input id="cutout-vectorize-toggle" type="checkbox" />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <label class="slider-row" for="cutout-poster-slider">
+            <span>Color Bands</span>
+            <input id="cutout-poster-slider" type="range" min="3" max="10" value="5" />
+            <span class="slider-val" id="cutout-poster-val">5</span>
+          </label>
+
+          <label class="slider-row" for="cutout-ink-slider">
+            <span>Ink Strength</span>
+            <input id="cutout-ink-slider" type="range" min="0" max="100" value="65" />
+            <span class="slider-val" id="cutout-ink-val">65%</span>
+          </label>
+        </div>
+      </article>
+
+      <!-- Card 3: Export & Download -->
+      <article class="panel">
+        <div class="card-header">
+          <div>
+            <h2>3. Export Avatar Icon</h2>
+            <p class="card-caption">Download crisp scalable SVG or high-resolution PNG with your custom background.</p>
+          </div>
+        </div>
+
+        <div class="export-bar">
+          <div class="export-res-group">
+            <label for="export-size-select">PNG Size</label>
+            <select id="export-size-select" class="select-input">
+              <option value="512">512 × 512 px</option>
+              <option value="1024" selected>1024 × 1024 px</option>
+              <option value="2048">2048 × 2048 px</option>
+            </select>
+          </div>
+
+          <div class="export-buttons">
+            <button id="download-png-btn" class="btn btn-primary" type="button">Download PNG</button>
+            <button id="download-svg-btn" class="btn" type="button">Download SVG</button>
+            <button id="copy-svg-btn" class="btn" type="button">Copy SVG</button>
+            <button id="copy-png-btn" class="btn" type="button">Copy PNG</button>
+          </div>
+        </div>
+      </article>
+    </section>
+  </main>
+
+  <!-- Webcam Selfie Modal -->
+  <div class="modal-backdrop" id="webcam-modal" role="dialog" aria-modal="true" aria-labelledby="webcam-modal-title">
+    <div class="modal-card">
+      <h2 id="webcam-modal-title" style="margin:0;font-size:1.05rem;">Take Portrait Photo</h2>
+      <video id="webcam-video" autoplay playsinline muted></video>
+      <div class="modal-actions">
+        <button id="webcam-cancel-btn" class="btn" type="button">Cancel</button>
+        <button id="webcam-capture-btn" class="btn btn-primary" type="button">Capture &amp; Vectorize</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast-notification" role="status" aria-live="polite"></div>
+
+  <script src="./assets/reference-data.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
