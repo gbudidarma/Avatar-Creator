@@ -945,8 +945,8 @@
 
           // 3–5. Store Parametric Eyebrow, Eye & Mouth Metrics so stroke widths scale dynamically with sw
           const browCenterIcon = mapToIcon(avgPts([105, 334]));
-          const browOffsetY = clamp(browCenterIcon.y - 368, -6, 6);
-          const browArch = clamp(getBlend('browInnerUp') * 8, 0, 7);
+          const browOffsetY = clamp(browCenterIcon.y - 376, -5, 5);
+          const browArch = clamp(getBlend('browInnerUp') * 5, 0, 5);
 
           const lEyeIcon = mapToIcon(leftEye);
           const rEyeIcon = mapToIcon(rightEye);
@@ -1501,42 +1501,43 @@
   }
 
   function renderEyebrows(style, color, sw, aiData) {
-    const bw = (sw * 1.15).toFixed(1);
+    const bw = (sw * 1.22).toFixed(1);
     if (style === 'ai_traced' && aiData && aiData.aiParams) {
-      const { browOffsetY, browArch } = aiData.aiParams;
+      const dy = clamp(aiData.aiParams.browOffsetY, -5, 5);
+      const arch = clamp(aiData.aiParams.browArch, 0, 5);
       return `
-        <path d="M 408 ${(377 + browOffsetY).toFixed(1)} Q 443 ${(362 + browOffsetY - browArch).toFixed(1)} 478 ${(375 + browOffsetY).toFixed(1)}"
+        <path d="M 424 ${(382 + dy).toFixed(1)} Q 447 ${(371 + dy - arch).toFixed(1)} 470 ${(380 + dy).toFixed(1)}"
           fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
-        <path d="M 546 ${(375 + browOffsetY).toFixed(1)} Q 581 ${(362 + browOffsetY - browArch).toFixed(1)} 616 ${(377 + browOffsetY).toFixed(1)}"
+        <path d="M 554 ${(380 + dy).toFixed(1)} Q 577 ${(371 + dy - arch).toFixed(1)} 600 ${(382 + dy).toFixed(1)}"
           fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
       `;
     }
     switch (style) {
       case 'arched':
         return `
-          <path d="M 406 382 Q 444 354 480 374" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
-          <path d="M 544 374 Q 580 354 618 382" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 424 384 Q 448 364 470 379" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 554 379 Q 576 364 600 384" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
       case 'straight':
         return `
-          <path d="M 406 376 L 480 376" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
-          <path d="M 544 376 L 618 376" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 424 379 L 470 379" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 554 379 L 600 379" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
       case 'relaxed':
         return `
-          <path d="M 408 380 Q 444 370 478 378" fill="none" stroke="${color}" stroke-width="${(sw * 1.05).toFixed(1)}" stroke-linecap="round" />
-          <path d="M 546 378 Q 580 370 616 380" fill="none" stroke="${color}" stroke-width="${(sw * 1.05).toFixed(1)}" stroke-linecap="round" />
+          <path d="M 424 382 Q 447 376 470 381" fill="none" stroke="${color}" stroke-width="${(sw * 1.05).toFixed(1)}" stroke-linecap="round" />
+          <path d="M 554 381 Q 577 376 600 382" fill="none" stroke="${color}" stroke-width="${(sw * 1.05).toFixed(1)}" stroke-linecap="round" />
         `;
       case 'raised':
         return `
-          <path d="M 406 372 Q 444 352 480 368" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
-          <path d="M 544 376 Q 580 368 618 378" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 424 376 Q 447 363 470 374" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 554 380 Q 577 373 600 382" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
       case 'thickRounded':
       default:
         return `
-          <path d="M 408 377 Q 443 363 478 375" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
-          <path d="M 546 375 Q 581 363 616 377" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 424 382 Q 447 371 470 380" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
+          <path d="M 554 380 Q 577 371 600 382" fill="none" stroke="${color}" stroke-width="${bw}" stroke-linecap="round" />
         `;
     }
   }
