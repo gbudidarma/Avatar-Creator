@@ -59,6 +59,7 @@
 
   const OPTION_CATALOG = {
     hairStyle: [
+      { id: 'ai_traced', label: 'AI Traced (Photo)' },
       { id: 'cowlick', label: 'Cowlick Classic' },
       { id: 'sidepart', label: 'Side Part' },
       { id: 'spiky', label: 'Spiky Crop' },
@@ -69,6 +70,7 @@
       { id: 'buzz', label: 'Buzz / Bald' },
     ],
     faceShape: [
+      { id: 'ai_traced', label: 'AI Fitted (Photo)' },
       { id: 'roundedSquare', label: 'Rounded Square' },
       { id: 'oval', label: 'Classic Oval' },
       { id: 'chiseled', label: 'Chiseled Jaw' },
@@ -83,6 +85,7 @@
       { id: 'none', label: 'No Glasses' },
     ],
     eyebrowStyle: [
+      { id: 'ai_traced', label: 'AI Fitted' },
       { id: 'thickRounded', label: 'Thick Rounded' },
       { id: 'arched', label: 'Arched' },
       { id: 'straight', label: 'Straight' },
@@ -90,6 +93,7 @@
       { id: 'raised', label: 'Raised' },
     ],
     eyeStyle: [
+      { id: 'ai_traced', label: 'AI Matched' },
       { id: 'dots', label: 'Friendly Dots' },
       { id: 'happy', label: 'Happy Arcs' },
       { id: 'wink', label: 'Wink' },
@@ -104,6 +108,7 @@
       { id: 'goatee', label: 'Goatee' },
     ],
     mouthStyle: [
+      { id: 'ai_traced', label: 'AI Expression' },
       { id: 'smile', label: 'Gentle Smile' },
       { id: 'grin', label: 'Big Grin' },
       { id: 'smirk', label: 'Confident Smirk' },
@@ -149,12 +154,19 @@
     outlineWidth: 13,
     avatarScale: 100,
     cutoutRemoveBg: true,
+    toonAutoFrame: true,
     cutoutTolerance: 42,
     cutoutFeather: 4,
-    cutoutVectorize: false,
-    cutoutPosterLevels: 5,
-    cutoutInkStrength: 65,
+    cutoutVectorize: true,
+    cutoutPosterLevels: 3,
+    cutoutInkStrength: 75,
   };
+
+  const FACE_OVAL_INDICES = [
+    10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379,
+    378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127,
+    162, 21, 54, 103, 67, 109,
+  ];
 
   const state = {
     ...REFERENCE_DEFAULTS,
@@ -163,6 +175,18 @@
     activeSourceUrl: '',
     sourceImage: null,
     lastAnalysis: null,
+    aiData: null, // Holds MediaPipe neural segmentation, landmarks, transform & traced paths
+    isReferenceSource: true,
+  };
+
+  // MediaPipe Neural Vision Instances
+  const neuralAI = {
+    ready: false,
+    loading: false,
+    failed: false,
+    segmenter: null,
+    landmarker: null,
+    initPromise: null,
   };
 
   // DOM References
@@ -203,6 +227,8 @@
     gradColor2: document.getElementById('grad-color-2'),
     gradAngleSlider: document.getElementById('grad-angle-slider'),
     gradAngleVal: document.getElementById('grad-angle-val'),
+    aiStatusPill: document.getElementById('ai-status-pill'),
+    aiStatusText: document.getElementById('ai-status-text'),
     photoDropzone: document.getElementById('photo-dropzone'),
     photoFileInput: document.getElementById('photo-file-input'),
     browsePhotoBtn: document.getElementById('browse-photo-btn'),
@@ -211,6 +237,9 @@
     reapplyAnalysisBtn: document.getElementById('reapply-analysis-btn'),
     analysisChips: document.getElementById('analysis-chips'),
     analysisSummaryText: document.getElementById('analysis-summary-text'),
+    geminiApiKeyInput: document.getElementById('gemini-api-key-input'),
+    geminiGenerateBtn: document.getElementById('gemini-generate-btn'),
+    geminiStatusText: document.getElementById('gemini-status-text'),
     vectorCustomizerPanel: document.getElementById('vector-customizer-panel'),
     cutoutControlsPanel: document.getElementById('cutout-controls-panel'),
     outlineWidthSlider: document.getElementById('outline-width-slider'),
@@ -218,6 +247,7 @@
     avatarScaleSlider: document.getElementById('avatar-scale-slider'),
     avatarScaleVal: document.getElementById('avatar-scale-val'),
     cutoutRemoveBgToggle: document.getElementById('cutout-remove-bg-toggle'),
+    toonAutoFrameToggle: document.getElementById('toon-auto-frame-toggle'),
     cutoutToleranceSlider: document.getElementById('cutout-tolerance-slider'),
     cutoutToleranceVal: document.getElementById('cutout-tolerance-val'),
     cutoutFeatherSlider: document.getElementById('cutout-feather-slider'),
@@ -242,7 +272,7 @@
   let webcamStream = null;
   let toastTimer = null;
 
-  // Color Utilities
+  // Color & Math Utilities
   function clamp(v, min, max) {
     return Math.max(min, Math.min(max, v));
   }
@@ -344,7 +374,961 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => {
       el.toast.classList.remove('visible');
-    }, 2400);
+    }, 2600);
+  }
+
+  function setAiStatus(mode, text) {
+    el.aiStatusPill.classList.remove('ready', 'busy');
+    if (mode === 'ready') el.aiStatusPill.classList.add('ready');
+    if (mode === 'busy') el.aiStatusPill.classList.add('busy');
+    el.aiStatusText.textContent = text;
+  }
+
+  // Initialize MediaPipe Neural Vision AI Models
+  function initNeuralAI() {
+    if (neuralAI.initPromise) return neuralAI.initPromise;
+    neuralAI.loading = true;
+    setAiStatus('busy', 'Loading Neural AI Models...');
+
+    neuralAI.initPromise = (async () => {
+      try {
+        const vision = await import(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs'
+        );
+        const { FilesetResolver, ImageSegmenter, FaceLandmarker } = vision;
+        const fileset = await FilesetResolver.forVisionTasks(
+          'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm'
+        );
+
+        const [segmenter, landmarker] = await Promise.all([
+          ImageSegmenter.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_multiclass_256x256/float32/latest/selfie_multiclass_256x256.tflite',
+              delegate: 'CPU',
+            },
+            runningMode: 'IMAGE',
+            outputCategoryMask: true,
+            outputConfidenceMasks: false,
+          }),
+          FaceLandmarker.createFromOptions(fileset, {
+            baseOptions: {
+              modelAssetPath:
+                'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+              delegate: 'CPU',
+            },
+            runningMode: 'IMAGE',
+            numFaces: 1,
+            outputFaceBlendshapes: true,
+          }),
+        ]);
+
+        neuralAI.segmenter = segmenter;
+        neuralAI.landmarker = landmarker;
+        neuralAI.ready = true;
+        neuralAI.loading = false;
+        setAiStatus('ready', 'Neural AI Ready');
+        return true;
+      } catch (err) {
+        console.warn('Neural AI fallback to heuristic mode:', err);
+        neuralAI.failed = true;
+        neuralAI.loading = false;
+        setAiStatus('fallback', 'Heuristic Mode (Offline)');
+        return false;
+      }
+    })();
+
+    return neuralAI.initPromise;
+  }
+
+  // Geometry & Contour Tracing Helpers (Marching Squares + Chaikin Smoothing)
+  function buildSmoothClosedSvgPath(points, scaleX = 1, scaleY = 1) {
+    if (!points || points.length < 3) return '';
+    const n = points.length;
+    const pts = points.map((p) => ({ x: p.x * scaleX, y: p.y * scaleY }));
+    let d = `M ${((pts[n - 1].x + pts[0].x) / 2).toFixed(1)} ${((pts[n - 1].y + pts[0].y) / 2).toFixed(1)} `;
+    for (let i = 0; i < n; i++) {
+      const p0 = pts[i];
+      const p1 = pts[(i + 1) % n];
+      const midX = ((p0.x + p1.x) / 2).toFixed(1);
+      const midY = ((p0.y + p1.y) / 2).toFixed(1);
+      d += `Q ${p0.x.toFixed(1)} ${p0.y.toFixed(1)} ${midX} ${midY} `;
+    }
+    return d + 'Z';
+  }
+
+  function chaikinSmooth(points, iterations = 2) {
+    let pts = points;
+    for (let it = 0; it < iterations; it++) {
+      const next = [];
+      const n = pts.length;
+      if (n < 3) break;
+      for (let i = 0; i < n; i++) {
+        const a = pts[i];
+        const b = pts[(i + 1) % n];
+        next.push({ x: a.x * 0.75 + b.x * 0.25, y: a.y * 0.75 + b.y * 0.25 });
+        next.push({ x: a.x * 0.25 + b.x * 0.75, y: a.y * 0.25 + b.y * 0.75 });
+      }
+      pts = next;
+    }
+    return pts;
+  }
+
+  function rdpClosed(points, epsilon) {
+    if (points.length <= 6) return points;
+    const perpDist = (p, a, b) => {
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) return Math.hypot(p.x - a.x, p.y - a.y);
+      const t = clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq, 0, 1);
+      return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+    };
+    const rdpOpen = (pts, eps) => {
+      if (pts.length < 3) return pts;
+      let maxD = 0;
+      let idx = 0;
+      for (let i = 1; i < pts.length - 1; i++) {
+        const d = perpDist(pts[i], pts[0], pts[pts.length - 1]);
+        if (d > maxD) {
+          maxD = d;
+          idx = i;
+        }
+      }
+      if (maxD > eps) {
+        const left = rdpOpen(pts.slice(0, idx + 1), eps);
+        const right = rdpOpen(pts.slice(idx), eps);
+        return left.slice(0, -1).concat(right);
+      }
+      return [pts[0], pts[pts.length - 1]];
+    };
+    const half = Math.floor(points.length / 2);
+    const part1 = rdpOpen(points.slice(0, half + 1), epsilon);
+    const part2 = rdpOpen(points.slice(half).concat([points[0]]), epsilon);
+    return part1.slice(0, -1).concat(part2.slice(0, -1));
+  }
+
+  function extractSmoothContoursFromMask(mask, W, H, minAreaPts = 14) {
+    // Pad mask by 1px border of zeros so edge contours close cleanly
+    const pw = W + 2;
+    const ph = H + 2;
+    const grid = new Uint8Array(pw * ph);
+    for (let y = 0; y < H; y++) {
+      for (let x = 0; x < W; x++) {
+        grid[(y + 1) * pw + (x + 1)] = mask[y * W + x] ? 1 : 0;
+      }
+    }
+
+    // Collect directed half-edges along grid cell boundaries
+    const edgeMap = new Map();
+    const key = (x, y) => `${x},${y}`;
+    const addEdge = (x0, y0, x1, y1) => {
+      const k = key(x0, y0);
+      if (!edgeMap.has(k)) edgeMap.set(k, []);
+      edgeMap.get(k).push({ x: x1, y: y1 });
+    };
+
+    for (let y = 0; y < ph; y++) {
+      for (let x = 0; x < pw; x++) {
+        if (!grid[y * pw + x]) continue;
+        // Clockwise boundary around filled cell (x,y) -> [x..x+1, y..y+1]
+        if (y === 0 || !grid[(y - 1) * pw + x]) addEdge(x, y, x + 1, y);
+        if (x === pw - 1 || !grid[y * pw + (x + 1)]) addEdge(x + 1, y, x + 1, y + 1);
+        if (y === ph - 1 || !grid[(y + 1) * pw + x]) addEdge(x + 1, y + 1, x, y + 1);
+        if (x === 0 || !grid[y * pw + (x - 1)]) addEdge(x, y + 1, x, y);
+      }
+    }
+
+    const loops = [];
+    for (const [startKey, targets] of edgeMap.entries()) {
+      while (targets.length) {
+        const [sx, sy] = startKey.split(',').map(Number);
+        const loop = [{ x: sx - 1, y: sy - 1 }];
+        let next = targets.pop();
+        let prevX = sx;
+        let prevY = sy;
+        let guard = 0;
+        while (next && guard++ < pw * ph * 2) {
+          if (next.x === sx && next.y === sy) break;
+          loop.push({ x: next.x - 1, y: next.y - 1 });
+          const nk = key(next.x, next.y);
+          const list = edgeMap.get(nk);
+          if (!list || !list.length) break;
+          // Prefer turning left/right cleanly at saddle vertices
+          let pickIdx = 0;
+          if (list.length > 1) {
+            const dx = next.x - prevX;
+            const dy = next.y - prevY;
+            let bestScore = -999;
+            for (let i = 0; i < list.length; i++) {
+              const ndx = list[i].x - next.x;
+              const ndy = list[i].y - next.y;
+              const cross = dx * ndy - dy * ndx; // prefer clockwise turn
+              if (cross > bestScore) {
+                bestScore = cross;
+                pickIdx = i;
+              }
+            }
+          }
+          prevX = next.x;
+          prevY = next.y;
+          next = list.splice(pickIdx, 1)[0];
+        }
+        if (loop.length >= minAreaPts) {
+          const simplified = rdpClosed(loop, 1.15);
+          if (simplified.length >= 5) {
+            loops.push(chaikinSmooth(simplified, 2));
+          }
+        }
+      }
+    }
+
+    // Build combined SVG path string scaled to 1024x1024
+    const scaleX = 1024 / W;
+    const scaleY = 1024 / H;
+    return loops.map((lp) => buildSmoothClosedSvgPath(lp, scaleX, scaleY)).join(' ');
+  }
+
+  function smoothBinaryGrid(src, W, H, passes = 2) {
+    let cur = new Uint8Array(src);
+    let nxt = new Uint8Array(W * H);
+    for (let p = 0; p < passes; p++) {
+      for (let y = 0; y < H; y++) {
+        for (let x = 0; x < W; x++) {
+          let sum = 0;
+          for (let dy = -1; dy <= 1; dy++) {
+            const cy = clamp(y + dy, 0, H - 1);
+            for (let dx = -1; dx <= 1; dx++) {
+              sum += cur[cy * W + clamp(x + dx, 0, W - 1)];
+            }
+          }
+          nxt[y * W + x] = sum >= 5 ? 1 : 0;
+        }
+      }
+      cur.set(nxt);
+    }
+    return cur;
+  }
+
+  // Full Neural AI + Heuristic Photo Analysis Engine
+  async function analyzePhotoWithAI(img, isReference = false) {
+    // 1. Prepare bounded working canvas preserving full original aspect ratio
+    const iw = img.naturalWidth || img.width;
+    const ih = img.naturalHeight || img.height;
+    const maxDim = 512;
+    const scale = Math.min(1, maxDim / Math.max(iw, ih));
+    const W = Math.max(64, Math.round(iw * scale));
+    const H = Math.max(64, Math.round(ih * scale));
+
+    const workCanvas = document.createElement('canvas');
+    workCanvas.width = W;
+    workCanvas.height = H;
+    const wctx = workCanvas.getContext('2d', { willReadFrequently: true });
+    wctx.drawImage(img, 0, 0, W, H);
+    const imgData = wctx.getImageData(0, 0, W, H).data;
+
+    const getPx = (x, y) => {
+      const ix = clamp(Math.round(x), 0, W - 1);
+      const iy = clamp(Math.round(y), 0, H - 1);
+      const idx = (iy * W + ix) * 4;
+      return { r: imgData[idx], g: imgData[idx + 1], b: imgData[idx + 2] };
+    };
+    const luma = (c) => 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+
+    // Reference avatar stays faithful to exact tuned reference vectors
+    if (isReference) {
+      const heuristics = analyzeHeuristicFallback(img);
+      return {
+        usedNeural: false,
+        analysis: {
+          skinColor: REFERENCE_DEFAULTS.skinColor,
+          hairColor: REFERENCE_DEFAULTS.hairColor,
+          hairStyle: REFERENCE_DEFAULTS.hairStyle,
+          faceShape: REFERENCE_DEFAULTS.faceShape,
+          glassesStyle: REFERENCE_DEFAULTS.glassesStyle,
+          glassesColor: REFERENCE_DEFAULTS.glassesColor,
+          eyebrowStyle: REFERENCE_DEFAULTS.eyebrowStyle,
+          eyeStyle: REFERENCE_DEFAULTS.eyeStyle,
+          beardStyle: REFERENCE_DEFAULTS.beardStyle,
+          mouthStyle: REFERENCE_DEFAULTS.mouthStyle,
+          outfitStyle: REFERENCE_DEFAULTS.outfitStyle,
+          outfitColor: REFERENCE_DEFAULTS.outfitColor,
+        },
+        aiData: {
+          workCanvas,
+          W,
+          H,
+          hasFace: false,
+          heuristics,
+        },
+      };
+    }
+
+    // Wait briefly if Neural AI is still loading on startup
+    if (!neuralAI.ready && !neuralAI.failed) {
+      setAiStatus('busy', 'Loading Neural AI...');
+      await initNeuralAI();
+    }
+
+    if (neuralAI.ready && neuralAI.segmenter && neuralAI.landmarker) {
+      try {
+        setAiStatus('busy', 'Tracing Face & Hair Vectors...');
+        const segRes = neuralAI.segmenter.segment(workCanvas);
+        const maskData = new Uint8Array(segRes.categoryMask.getAsUint8Array());
+        const maskW = segRes.categoryMask.width;
+        const maskH = segRes.categoryMask.height;
+        segRes.close();
+
+        const lmRes = neuralAI.landmarker.detect(workCanvas);
+        const landmarks =
+          lmRes.faceLandmarks && lmRes.faceLandmarks.length
+            ? lmRes.faceLandmarks[0]
+            : null;
+        const blendshapes =
+          lmRes.faceBlendshapes && lmRes.faceBlendshapes.length
+            ? lmRes.faceBlendshapes[0].categories
+            : [];
+
+        const getBlend = (name) => {
+          const found = blendshapes.find((c) => c.categoryName === name);
+          return found ? found.score : 0;
+        };
+
+        // Compute color medians per neural semantic class (1=hair, 2=bodySkin, 3=faceSkin, 4=clothes, 5=acc)
+        const buckets = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+        for (let my = 0; my < maskH; my += 2) {
+          const py = Math.floor((my / maskH) * H);
+          for (let mx = 0; mx < maskW; mx += 2) {
+            const cls = maskData[my * maskW + mx];
+            if (cls >= 1 && cls <= 5) {
+              const px = Math.floor((mx / maskW) * W);
+              const c = getPx(px, py);
+              const lum = luma(c);
+              if (cls === 3 && (lum < 55 || lum > 250)) continue;
+              buckets[cls].push(c);
+            }
+          }
+        }
+
+        const medianOf = (arr, fallback) => {
+          if (!arr || arr.length < 6) return fallback;
+          const mid = Math.floor(arr.length / 2);
+          const r = arr.map((p) => p.r).sort((a, b) => a - b)[mid];
+          const g = arr.map((p) => p.g).sort((a, b) => a - b)[mid];
+          const b = arr.map((p) => p.b).sort((a, b) => a - b)[mid];
+          return rgbToHex(r, g, b);
+        };
+
+        const skinColor = medianOf(buckets[3], REFERENCE_DEFAULTS.skinColor);
+        const skinRgb = hexToRgb(skinColor);
+        const skinLum = luma(skinRgb);
+        const hairColor = medianOf(buckets[1], REFERENCE_DEFAULTS.hairColor);
+        const outfitColor = medianOf(buckets[4], REFERENCE_DEFAULTS.outfitColor);
+
+        // Build normalized alignment transform into 1024x1024 icon space
+        let transform = {
+          eyeMidX: W * 0.5,
+          eyeMidY: H * 0.41,
+          scale: (1024 * 0.72) / Math.min(W, H),
+          angle: 0,
+          eyeDist: 134,
+        };
+
+        let aiFacePath = '';
+        let aiHairBackPath = '';
+        let aiHairFrontPath = '';
+        let aiEyebrowsPath = '';
+        let aiEyesSvg = '';
+        let aiMouthSvg = '';
+        let detectedGlasses = false;
+        let glassesColor = REFERENCE_DEFAULTS.glassesColor;
+        let detectedGlassesStyle = 'none';
+        let detectedBeardStyle = 'none';
+        let detectedOutfitStyle = 'crewneck';
+        let detectedHairStyle = 'cowlick';
+        let detectedFaceShape = 'roundedSquare';
+        let detectedMouthStyle = 'smile';
+        let detectedEyeStyle = 'dots';
+        let detectedEyebrowStyle = 'thickRounded';
+        let aiChinY = 612;
+
+        if (landmarks) {
+          const pt = (idx) => ({
+            x: landmarks[idx].x * W,
+            y: landmarks[idx].y * H,
+          });
+          const avgPts = (indices) => {
+            const sum = indices.reduce(
+              (acc, i) => {
+                const p = pt(i);
+                acc.x += p.x;
+                acc.y += p.y;
+                return acc;
+              },
+              { x: 0, y: 0 }
+            );
+            return { x: sum.x / indices.length, y: sum.y / indices.length };
+          };
+
+          const leftEye = landmarks[468]
+            ? pt(468)
+            : avgPts([33, 133, 159, 145]);
+          const rightEye = landmarks[473]
+            ? pt(473)
+            : avgPts([362, 263, 386, 374]);
+          const eyeMid = {
+            x: (leftEye.x + rightEye.x) / 2,
+            y: (leftEye.y + rightEye.y) / 2,
+          };
+          const rawEyeDist = Math.hypot(
+            rightEye.x - leftEye.x,
+            rightEye.y - leftEye.y
+          );
+          const angle = Math.atan2(
+            rightEye.y - leftEye.y,
+            rightEye.x - leftEye.x
+          );
+          const chin = pt(152);
+          const foreheadTop = pt(10);
+          const faceH = Math.hypot(
+            chin.x - foreheadTop.x,
+            chin.y - foreheadTop.y
+          );
+
+          // Scale so face fits the reference icon proportions (eyeDist ~ 134, chin ~ 612)
+          const scaleByEye = 132 / Math.max(24, rawEyeDist);
+          const scaleByFace = 308 / Math.max(50, faceH);
+          const normScale = scaleByEye * 0.55 + scaleByFace * 0.45;
+
+          transform = {
+            eyeMidX: eyeMid.x,
+            eyeMidY: eyeMid.y,
+            scale: normScale,
+            angle: clamp(angle, -0.35, 0.35),
+          };
+
+          const mapToIcon = (p) => {
+            const dx = p.x - transform.eyeMidX;
+            const dy = p.y - transform.eyeMidY;
+            const cos = Math.cos(-transform.angle);
+            const sin = Math.sin(-transform.angle);
+            return {
+              x: 512 + (dx * cos - dy * sin) * transform.scale,
+              y: 428 + (dx * sin + dy * cos) * transform.scale,
+            };
+          };
+
+          const mapFromIcon = (ix, iy) => {
+            const rx = (ix - 512) / transform.scale;
+            const ry = (iy - 428) / transform.scale;
+            const cos = Math.cos(transform.angle);
+            const sin = Math.sin(transform.angle);
+            return {
+              x: transform.eyeMidX + (rx * cos - ry * sin),
+              y: transform.eyeMidY + (rx * sin + ry * cos),
+            };
+          };
+
+          // 1. AI-Fitted Face Contour from 36 FACE_OVAL landmarks
+          const ovalPts = FACE_OVAL_INDICES.map((idx, order) => {
+            const mp = mapToIcon(pt(idx));
+            // Lift top forehead vertices so skull crown tucks seamlessly under hair without any gap
+            const distTop = Math.min(order, FACE_OVAL_INDICES.length - order);
+            if (distTop <= 4) {
+              const lift = distTop === 0 ? 54 : distTop <= 2 ? 46 : 32;
+              mp.y -= lift;
+            }
+            return mp;
+          });
+          aiChinY = clamp(ovalPts[18] ? ovalPts[18].y : 612, 575, 635);
+          aiFacePath = buildSmoothClosedSvgPath(ovalPts, 1, 1);
+          detectedFaceShape = 'ai_traced';
+
+          // 2. AI-Traced Hair Silhouette from Neural Hair Mask (class 1) projected to 128x128 icon grid
+          const G = 128;
+          const hairGridFull = new Uint8Array(G * G);
+          const hairGridFront = new Uint8Array(G * G);
+          let hairPixelCount = 0;
+
+          for (let gy = 0; gy < G; gy++) {
+            const iy = (gy + 0.5) * (1024 / G);
+            for (let gx = 0; gx < G; gx++) {
+              const ix = (gx + 0.5) * (1024 / G);
+              const src = mapFromIcon(ix, iy);
+              if (src.x >= 0 && src.x < W && src.y >= 0 && src.y < H) {
+                const mx = clamp(Math.floor((src.x / W) * maskW), 0, maskW - 1);
+                const my = clamp(Math.floor((src.y / H) * maskH), 0, maskH - 1);
+                const cls = maskData[my * maskW + mx];
+                if (cls === 1) {
+                  hairGridFull[gy * G + gx] = 1;
+                  hairPixelCount++;
+                  // Front hair layer: bangs / crown / sideburns above ear-midline (y <= 425)
+                  if (iy <= 425 || (iy <= 465 && (ix < 395 || ix > 629))) {
+                    hairGridFront[gy * G + gx] = 1;
+                  }
+                }
+              }
+            }
+          }
+
+          if (hairPixelCount > 45) {
+            const smoothedBack = smoothBinaryGrid(hairGridFull, G, G, 2);
+            const smoothedFront = smoothBinaryGrid(hairGridFront, G, G, 2);
+            // Gently extend upper crown downward by 1 grid cell so hairline overlaps forehead cleanly
+            const dilatedFront = new Uint8Array(smoothedFront);
+            for (let gy = 1; gy < 46; gy++) {
+              for (let gx = 0; gx < G; gx++) {
+                if (smoothedFront[(gy - 1) * G + gx]) {
+                  dilatedFront[gy * G + gx] = 1;
+                }
+              }
+            }
+            aiHairBackPath = extractSmoothContoursFromMask(smoothedBack, G, G, 16);
+            aiHairFrontPath = extractSmoothContoursFromMask(dilatedFront, G, G, 10);
+            if (aiHairBackPath) {
+              detectedHairStyle = 'ai_traced';
+            }
+          } else {
+            detectedHairStyle = 'buzz';
+          }
+
+          // 3. Landmark-Fitted Eyebrows
+          const leftBrow = [70, 63, 105, 66, 107].map((i) => mapToIcon(pt(i)));
+          const rightBrow = [336, 296, 334, 293, 300].map((i) => mapToIcon(pt(i)));
+          const pathFromOpen = (pts) => {
+            if (pts.length < 2) return '';
+            let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)} `;
+            for (let i = 1; i < pts.length - 1; i++) {
+              const mx = ((pts[i].x + pts[i + 1].x) / 2).toFixed(1);
+              const my = ((pts[i].y + pts[i + 1].y) / 2).toFixed(1);
+              d += `Q ${pts[i].x.toFixed(1)} ${pts[i].y.toFixed(1)} ${mx} ${my} `;
+            }
+            const last = pts[pts.length - 1];
+            return d + `L ${last.x.toFixed(1)} ${last.y.toFixed(1)}`;
+          };
+          const browLift = -8;
+          leftBrow.forEach((p) => (p.y += browLift));
+          rightBrow.forEach((p) => (p.y += browLift));
+          aiEyebrowsPath = `
+            <path d="${pathFromOpen(leftBrow)}" fill="none" stroke="#4b4341" stroke-width="11" stroke-linecap="round" />
+            <path d="${pathFromOpen(rightBrow)}" fill="none" stroke="#4b4341" stroke-width="11" stroke-linecap="round" />
+          `;
+          detectedEyebrowStyle = 'ai_traced';
+
+          // 4. Eyes at normalized iris positions + blink detection
+          const lEyeIcon = mapToIcon(leftEye);
+          const rEyeIcon = mapToIcon(rightEye);
+          const blinkL = getBlend('eyeBlinkLeft');
+          const blinkR = getBlend('eyeBlinkRight');
+          const eyeL =
+            blinkL > 0.55
+              ? `<path d="M ${(lEyeIcon.x - 18).toFixed(1)} ${(lEyeIcon.y + 4).toFixed(1)} Q ${lEyeIcon.x.toFixed(1)} ${(lEyeIcon.y - 14).toFixed(1)} ${(lEyeIcon.x + 18).toFixed(1)} ${(lEyeIcon.y + 4).toFixed(1)}" fill="none" stroke="#111314" stroke-width="10" stroke-linecap="round" />`
+              : `<ellipse cx="${lEyeIcon.x.toFixed(1)}" cy="${lEyeIcon.y.toFixed(1)}" rx="11" ry="13.5" fill="#111314" />`;
+          const eyeR =
+            blinkR > 0.55
+              ? `<path d="M ${(rEyeIcon.x - 18).toFixed(1)} ${(rEyeIcon.y + 4).toFixed(1)} Q ${rEyeIcon.x.toFixed(1)} ${(rEyeIcon.y - 14).toFixed(1)} ${(rEyeIcon.x + 18).toFixed(1)} ${(rEyeIcon.y + 4).toFixed(1)}" fill="none" stroke="#111314" stroke-width="10" stroke-linecap="round" />`
+              : `<ellipse cx="${rEyeIcon.x.toFixed(1)}" cy="${rEyeIcon.y.toFixed(1)}" rx="11" ry="13.5" fill="#111314" />`;
+          aiEyesSvg = eyeL + eyeR;
+          detectedEyeStyle = 'ai_traced';
+
+          // 5. Mouth Expression from mouth corners & jawOpen / smile blendshapes
+          const mLeft = mapToIcon(pt(61));
+          const mRight = mapToIcon(pt(291));
+          const mTop = mapToIcon(pt(13));
+          const mBot = mapToIcon(pt(14));
+          const mouthOpenGap = Math.abs(mBot.y - mTop.y);
+          const smileScore = (getBlend('mouthSmileLeft') + getBlend('mouthSmileRight')) / 2;
+          const jawOpenScore = getBlend('jawOpen');
+          const mCenterY = (mTop.y + mBot.y) / 2;
+          const cornerAvgY = (mLeft.y + mRight.y) / 2;
+          const smileDrop = clamp((mCenterY - cornerAvgY) * 1.4 + smileScore * 22, -6, 36);
+
+          if (jawOpenScore > 0.14 || mouthOpenGap > 15) {
+            const topY = Math.min(mLeft.y, mRight.y) - 4;
+            const botY = topY + clamp(mouthOpenGap * 1.25 + 16, 24, 50);
+            aiMouthSvg = `
+              <path d="M ${mLeft.x.toFixed(1)} ${mLeft.y.toFixed(1)} Q 512 ${(mLeft.y + 8).toFixed(1)} ${mRight.x.toFixed(1)} ${mRight.y.toFixed(1)} C ${(mRight.x - 12).toFixed(1)} ${botY.toFixed(1)}, ${(mLeft.x + 12).toFixed(1)} ${botY.toFixed(1)}, ${mLeft.x.toFixed(1)} ${mLeft.y.toFixed(1)} Z"
+                fill="#ffffff" stroke="#111314" stroke-width="9" stroke-linejoin="round" />
+            `;
+            detectedMouthStyle = 'ai_traced';
+          } else {
+            const midCtrlY = cornerAvgY + Math.max(10, smileDrop);
+            aiMouthSvg = `
+              <path d="M ${mLeft.x.toFixed(1)} ${mLeft.y.toFixed(1)} Q 512 ${midCtrlY.toFixed(1)} ${mRight.x.toFixed(1)} ${mRight.y.toFixed(1)}"
+                fill="none" stroke="#111314" stroke-width="10.5" stroke-linecap="round" />
+            `;
+            detectedMouthStyle = 'ai_traced';
+          }
+
+          // 6. Glasses Detection: check class 5 (Accessories) near eyes + nose bridge pixel contrast
+          let accNearEyes = 0;
+          let bridgeHits = 0;
+          const gSamples = [];
+          const bridgeTop = pt(168);
+          const bridgeMid = pt(6);
+          const bridgeBot = pt(197);
+
+          for (let t = 0; t <= 1; t += 0.1) {
+            const bx = bridgeTop.x + (bridgeBot.x - bridgeTop.x) * t;
+            const by = bridgeTop.y + (bridgeBot.y - bridgeTop.y) * t;
+            const mx = clamp(Math.floor((bx / W) * maskW), 0, maskW - 1);
+            const my = clamp(Math.floor((by / H) * maskH), 0, maskH - 1);
+            if (maskData[my * maskW + mx] === 5) accNearEyes++;
+            const p = getPx(bx, by);
+            if (colorDistance(p, skinRgb) > 48 && luma(p) < skinLum - 20) {
+              bridgeHits++;
+              gSamples.push(p);
+            }
+          }
+          // Check outer temple/rim areas beside left & right eye
+          for (const idx of [127, 356, 130, 359, 143, 372]) {
+            const ep = pt(idx);
+            const mx = clamp(Math.floor((ep.x / W) * maskW), 0, maskW - 1);
+            const my = clamp(Math.floor((ep.y / H) * maskH), 0, maskH - 1);
+            if (maskData[my * maskW + mx] === 5) accNearEyes++;
+            const p = getPx(ep.x, ep.y);
+            if (colorDistance(p, skinRgb) > 52 && luma(p) < skinLum - 25) {
+              gSamples.push(p);
+            }
+          }
+          // Also check horizontal scan between inner eye corners (133 -> 362)
+          const cL = pt(133);
+          const cR = pt(362);
+          for (let t = 0.25; t <= 0.75; t += 0.1) {
+            const bx = cL.x + (cR.x - cL.x) * t;
+            const by = cL.y + (cR.y - cL.y) * t - rawEyeDist * 0.06;
+            const p = getPx(bx, by);
+            if (colorDistance(p, skinRgb) > 50 && luma(p) < skinLum - 24) {
+              bridgeHits++;
+              gSamples.push(p);
+            }
+          }
+
+          detectedGlasses = accNearEyes >= 2 || bridgeHits >= 3;
+          if (detectedGlasses) {
+            detectedGlassesStyle = 'roundedSquare';
+            if (gSamples.length) {
+              glassesColor = medianOf(gSamples, REFERENCE_DEFAULTS.glassesColor);
+            }
+          }
+
+          // 7. Beard / Stubble Detection from cheek-normalized jaw & chin regions
+          const cheekL = getPx(pt(117).x, pt(117).y);
+          const cheekR = getPx(pt(346).x, pt(346).y);
+          const cleanSkinLum = (luma(cheekL) + luma(cheekR)) / 2;
+
+          let jawDark = 0;
+          let jawTotal = 0;
+          for (const idx of [136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 200, 199, 175]) {
+            const jp = pt(idx);
+            const p = getPx(jp.x, jp.y - faceH * 0.03);
+            jawTotal++;
+            if (luma(p) < cleanSkinLum - 32) jawDark++;
+          }
+          let lipDark = 0;
+          for (const idx of [164, 167, 393]) {
+            const lp = pt(idx);
+            if (luma(getPx(lp.x, lp.y)) < cleanSkinLum - 34) lipDark++;
+          }
+          const jawRatio = jawDark / Math.max(1, jawTotal);
+          if (jawRatio > 0.52) detectedBeardStyle = 'full';
+          else if (jawRatio > 0.22 || (jawRatio > 0.14 && lipDark >= 2)) detectedBeardStyle = 'stubble';
+          else if (lipDark >= 2) detectedBeardStyle = 'mustache';
+          else detectedBeardStyle = 'none';
+
+          // 8. Outfit Collar Style: check body skin (class 2) V-opening just below chin vs high crewneck
+          const chinIcon = mapToIcon(chin);
+          let vSkinCount = 0;
+          for (let iy = chinIcon.y + 40; iy <= chinIcon.y + 110; iy += 14) {
+            const s = mapFromIcon(512, iy);
+            if (s.x >= 0 && s.x < W && s.y >= 0 && s.y < H) {
+              const mx = clamp(Math.floor((s.x / W) * maskW), 0, maskW - 1);
+              const my = clamp(Math.floor((s.y / H) * maskH), 0, maskH - 1);
+              if (maskData[my * maskW + mx] === 2 || maskData[my * maskW + mx] === 3) {
+                vSkinCount++;
+              }
+            }
+          }
+          // Check dark collar folds beside neck (polo collar)
+          let collarContrast = 0;
+          for (const sideX of [445, 579]) {
+            const s1 = mapFromIcon(sideX, chinIcon.y + 40);
+            if (s1.x >= 0 && s1.x < W && s1.y >= 0 && s1.y < H) {
+              const mx = clamp(Math.floor((s1.x / W) * maskW), 0, maskW - 1);
+              const my = clamp(Math.floor((s1.y / H) * maskH), 0, maskH - 1);
+              if (maskData[my * maskW + mx] === 4) collarContrast++;
+            }
+          }
+          detectedOutfitStyle = vSkinCount >= 3 && collarContrast >= 1 ? 'polo' : 'crewneck';
+        }
+
+        setAiStatus('ready', 'Neural AI Ready');
+
+        return {
+          usedNeural: true,
+          analysis: {
+            skinColor,
+            hairColor,
+            hairStyle: detectedHairStyle,
+            faceShape: detectedFaceShape,
+            glassesStyle: detectedGlassesStyle,
+            glassesColor,
+            eyebrowStyle: detectedEyebrowStyle,
+            eyeStyle: detectedEyeStyle,
+            beardStyle: detectedBeardStyle,
+            mouthStyle: detectedMouthStyle,
+            outfitStyle: detectedOutfitStyle,
+            outfitColor,
+          },
+          aiData: {
+            workCanvas,
+            W,
+            H,
+            maskData,
+            maskW,
+            maskH,
+            hasFace: !!landmarks,
+            transform,
+            aiFacePath,
+            aiHairBackPath,
+            aiHairFrontPath,
+            aiEyebrowsPath,
+            aiEyesSvg,
+            aiMouthSvg,
+            aiChinY,
+          },
+        };
+      } catch (err) {
+        console.warn('MediaPipe inference error, using heuristic fallback:', err);
+        setAiStatus('fallback', 'Heuristic Mode');
+      }
+    }
+
+    const heur = analyzeHeuristicFallback(img);
+    return {
+      usedNeural: false,
+      analysis: heur,
+      aiData: {
+        workCanvas,
+        W,
+        H,
+        hasFace: false,
+      },
+    };
+  }
+
+  function analyzeHeuristicFallback(img) {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const minDim = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+    const sx = ((img.naturalWidth || img.width) - minDim) / 2;
+    const sy = ((img.naturalHeight || img.height) - minDim) / 2;
+    ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
+
+    const data = ctx.getImageData(0, 0, size, size).data;
+    const getPx = (x, y) => {
+      const ix = clamp(Math.round(x), 0, size - 1);
+      const iy = clamp(Math.round(y), 0, size - 1);
+      const idx = (iy * size + ix) * 4;
+      return { r: data[idx], g: data[idx + 1], b: data[idx + 2] };
+    };
+    const luma = (c) => 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+
+    const corners = [getPx(6, 6), getPx(size - 7, 6), getPx(6, size - 7), getPx(size - 7, size - 7)];
+    const cornerAvg = {
+      r: Math.round(corners.reduce((a, c) => a + c.r, 0) / 4),
+      g: Math.round(corners.reduce((a, c) => a + c.g, 0) / 4),
+      b: Math.round(corners.reduce((a, c) => a + c.b, 0) / 4),
+    };
+    const bgUniform = corners.every((c) => colorDistance(c, cornerAvg) < 35);
+
+    let minX = 0, maxX = size - 1, minY = 0, maxY = size - 1;
+    if (bgUniform) {
+      minX = size; maxX = 0; minY = size; maxY = 0;
+      for (let y = 0; y < size; y += 2) {
+        for (let x = 0; x < size; x += 2) {
+          if (colorDistance(getPx(x, y), cornerAvg) > 32) {
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+          }
+        }
+      }
+      if (maxX - minX < 40 || maxY - minY < 40) {
+        minX = 0; maxX = size - 1; minY = 0; maxY = size - 1;
+      }
+    }
+
+    const bw = maxX - minX;
+    const bh = maxY - minY;
+    const relPx = (rx, ry) => getPx(minX + rx * bw, minY + ry * bh);
+
+    function sampleZone(rx0, ry0, rx1, ry1, filterFn, skipBgFilter = false) {
+      const samples = [];
+      for (let ry = ry0; ry <= ry1; ry += 0.025) {
+        for (let rx = rx0; rx <= rx1; rx += 0.025) {
+          const p = relPx(rx, ry);
+          if (skipBgFilter || !bgUniform || colorDistance(p, cornerAvg) > 28) {
+            if (!filterFn || filterFn(p)) samples.push(p);
+          }
+        }
+      }
+      if (!samples.length) return null;
+      const mid = Math.floor(samples.length / 2);
+      return {
+        r: samples.map((s) => s.r).sort((a, b) => a - b)[mid],
+        g: samples.map((s) => s.g).sort((a, b) => a - b)[mid],
+        b: samples.map((s) => s.b).sort((a, b) => a - b)[mid],
+      };
+    }
+
+    const isWarmSkin = (p) => luma(p) > 78 && luma(p) < 248 && p.r >= p.g - 6 && p.r >= p.b;
+    const skinCandidates = [
+      sampleZone(0.37, 0.31, 0.45, 0.42, isWarmSkin, true),
+      sampleZone(0.55, 0.31, 0.63, 0.42, isWarmSkin, true),
+      sampleZone(0.41, 0.19, 0.59, 0.25, isWarmSkin, true),
+    ].filter(Boolean);
+    skinCandidates.sort((a, b) => luma(b) - luma(a));
+    const skinSample = skinCandidates[0] || null;
+    const skinColor = skinSample ? rgbToHex(skinSample.r, skinSample.g, skinSample.b) : REFERENCE_DEFAULTS.skinColor;
+    const skinLum = skinSample ? luma(skinSample) : 185;
+
+    const hairSample = sampleZone(0.35, 0.02, 0.65, 0.11, (p) => !skinSample || colorDistance(p, skinSample) > 26);
+    const hairColor = hairSample ? rgbToHex(hairSample.r, hairSample.g, hairSample.b) : REFERENCE_DEFAULTS.hairColor;
+
+    let sideHairHits = 0;
+    for (let ry = 0.36; ry <= 0.52; ry += 0.04) {
+      for (const rx of [0.22, 0.27, 0.73, 0.78]) {
+        if (hairSample && colorDistance(relPx(rx, ry), hairSample) < 52) {
+          sideHairHits++;
+          break;
+        }
+      }
+    }
+    const hairStyle = !hairSample || (skinSample && colorDistance(hairSample, skinSample) < 25)
+      ? 'buzz'
+      : sideHairHits >= 3
+      ? 'longwaves'
+      : 'cowlick';
+
+    let bridgeHits = 0;
+    const gPx = [];
+    for (let ry = 0.23; ry <= 0.32; ry += 0.012) {
+      for (const rx of [0.49, 0.50, 0.51]) {
+        const p = relPx(rx, ry);
+        if (skinSample && colorDistance(p, skinSample) > 45 && (!hairSample || colorDistance(p, hairSample) > 18 || luma(p) > 45)) {
+          bridgeHits++;
+          gPx.push(p);
+        }
+      }
+    }
+    const glassesStyle = bridgeHits >= 2 ? 'roundedSquare' : 'none';
+    const glassesColor = gPx.length
+      ? rgbToHex(
+          gPx.reduce((a, c) => a + c.r, 0) / gPx.length,
+          gPx.reduce((a, c) => a + c.g, 0) / gPx.length,
+          gPx.reduce((a, c) => a + c.b, 0) / gPx.length
+        )
+      : REFERENCE_DEFAULTS.glassesColor;
+
+    let darkChin = 0;
+    let totalChin = 0;
+    for (let ry = 0.45; ry <= 0.52; ry += 0.012) {
+      for (let rx = 0.42; rx <= 0.58; rx += 0.025) {
+        totalChin++;
+        if (luma(relPx(rx, ry)) < skinLum - 45) darkChin++;
+      }
+    }
+    const chinRatio = totalChin ? darkChin / totalChin : 0;
+    const beardStyle = chinRatio > 0.35 ? 'full' : chinRatio > 0.09 ? 'stubble' : 'none';
+
+    const shirtSample = sampleZone(0.36, 0.72, 0.64, 0.90, (p) => !skinSample || colorDistance(p, skinSample) > 25);
+    const outfitColor = shirtSample ? rgbToHex(shirtSample.r, shirtSample.g, shirtSample.b) : REFERENCE_DEFAULTS.outfitColor;
+
+    let neckVHits = 0;
+    if (skinSample) {
+      for (let ry = 0.55; ry <= 0.62; ry += 0.015) {
+        if (colorDistance(relPx(0.5, ry), skinSample) < 55) neckVHits++;
+      }
+    }
+
+    return {
+      skinColor,
+      hairColor,
+      hairStyle,
+      faceShape: 'roundedSquare',
+      glassesStyle,
+      glassesColor,
+      eyebrowStyle: 'thickRounded',
+      eyeStyle: 'dots',
+      beardStyle,
+      mouthStyle: 'smile',
+      outfitStyle: neckVHits >= 2 ? 'polo' : 'crewneck',
+      outfitColor,
+    };
+  }
+
+  function applyPhotoAnalysis(result) {
+    if (!result || !result.analysis) return;
+    const a = result.analysis;
+    state.lastAnalysis = a;
+    state.aiData = result.aiData;
+    state.skinColor = a.skinColor;
+    state.hairColor = a.hairColor;
+    state.hairStyle = a.hairStyle;
+    state.faceShape = a.faceShape;
+    state.glassesStyle = a.glassesStyle;
+    state.glassesColor = a.glassesColor;
+    state.eyebrowStyle = a.eyebrowStyle;
+    state.eyeStyle = a.eyeStyle;
+    state.beardStyle = a.beardStyle;
+    state.mouthStyle = a.mouthStyle;
+    state.outfitStyle = a.outfitStyle;
+    state.outfitColor = a.outfitColor;
+
+    renderAnalysisChips(a, result.usedNeural);
+    syncControlsToState();
+    renderActiveOutput();
+  }
+
+  function renderAnalysisChips(analysis, usedNeural = false) {
+    if (!analysis) return;
+    const chips = [
+      { label: 'Skin', color: analysis.skinColor },
+      { label: 'Hair', color: analysis.hairColor },
+      { label: 'Outfit', color: analysis.outfitColor },
+    ];
+    if (analysis.glassesStyle !== 'none') {
+      chips.push({ label: 'Glasses', color: analysis.glassesColor });
+    }
+    el.analysisChips.innerHTML = chips
+      .map(
+        (c) => `
+      <span class="chip-item">
+        <span class="chip-dot" style="background:${c.color}"></span>
+        <span>${c.label}: ${c.color.toUpperCase()}</span>
+      </span>`
+      )
+      .join('');
+
+    const badgePrefix = usedNeural ? 'AI Traced' : 'Reference/Heuristic';
+    const traits = [
+      badgePrefix,
+      analysis.glassesStyle !== 'none' ? 'Glasses detected' : 'No glasses',
+      analysis.beardStyle === 'full'
+        ? 'Full beard'
+        : analysis.beardStyle === 'stubble'
+        ? 'Chin stubble'
+        : analysis.beardStyle === 'mustache'
+        ? 'Mustache'
+        : 'Clean shaven',
+      analysis.outfitStyle === 'polo' ? 'Polo collar' : 'Crewneck',
+    ];
+    el.analysisSummaryText.textContent = traits.join(' · ');
   }
 
   // Vector SVG Generator
@@ -355,37 +1339,41 @@
     return 0;
   }
 
-  function getFacePaths(faceShape) {
+  function getFacePaths(faceShape, aiData) {
+    if (faceShape === 'ai_traced' && aiData && aiData.aiFacePath) {
+      return { headPath: aiData.aiFacePath };
+    }
     switch (faceShape) {
       case 'oval':
         return {
           headPath:
             'M 386 336 C 386 276, 440 264, 512 264 C 584 264, 638 276, 638 336 L 636 462 C 636 544, 578 614, 512 614 C 446 614, 388 544, 388 462 Z',
-          chinY: 614,
         };
       case 'chiseled':
         return {
           headPath:
             'M 380 336 C 380 278, 434 268, 512 268 C 590 268, 644 278, 644 336 L 642 480 L 614 568 C 592 602, 554 614, 512 614 C 470 614, 432 602, 410 568 L 382 480 Z',
-          chinY: 614,
         };
       case 'softRound':
         return {
           headPath:
             'M 374 348 C 374 282, 432 266, 512 266 C 592 266, 650 282, 650 348 C 652 468, 634 552, 574 592 C 546 610, 478 610, 450 592 C 390 552, 372 468, 374 348 Z',
-          chinY: 605,
         };
       case 'roundedSquare':
       default:
         return {
           headPath:
             'M 380 340 C 380 284, 434 268, 512 268 C 590 268, 644 284, 644 340 L 644 470 C 644 548, 584 612, 512 612 C 440 612, 380 548, 380 470 Z',
-          chinY: 612,
         };
     }
   }
 
-  function renderBackHair(hairStyle, hairColor, ink, sw) {
+  function renderBackHair(hairStyle, hairColor, ink, sw, aiData) {
+    if (hairStyle === 'ai_traced' && aiData && aiData.aiHairBackPath) {
+      return `
+        <path d="${aiData.aiHairBackPath}" fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round" />
+      `;
+    }
     if (hairStyle === 'longwaves') {
       return `
         <path d="M 358 320 C 318 390, 310 540, 332 652 C 344 700, 396 710, 420 676 L 420 340 Z"
@@ -405,7 +1393,15 @@
     return '';
   }
 
-  function renderFrontHair(hairStyle, hairColor, ink, sw) {
+  function renderFrontHair(hairStyle, hairColor, ink, sw, aiData) {
+    if (hairStyle === 'ai_traced' && aiData && aiData.aiHairBackPath) {
+      if (aiData.aiHairFrontPath) {
+        return `
+          <path d="${aiData.aiHairFrontPath}" fill="${hairColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" stroke-linecap="round" />
+        `;
+      }
+      return '';
+    }
     switch (hairStyle) {
       case 'buzz':
         return `
@@ -479,7 +1475,10 @@
     }
   }
 
-  function renderEyebrows(style, color) {
+  function renderEyebrows(style, color, aiData) {
+    if (style === 'ai_traced' && aiData && aiData.aiEyebrowsPath) {
+      return aiData.aiEyebrowsPath;
+    }
     switch (style) {
       case 'arched':
         return `
@@ -510,7 +1509,10 @@
     }
   }
 
-  function renderEyes(style, ink) {
+  function renderEyes(style, ink, aiData) {
+    if (style === 'ai_traced' && aiData && aiData.aiEyesSvg) {
+      return aiData.aiEyesSvg;
+    }
     switch (style) {
       case 'happy':
         return `
@@ -613,20 +1615,17 @@
     }
   }
 
-  function renderMouth(style, ink) {
+  function renderMouth(style, ink, aiData) {
+    if (style === 'ai_traced' && aiData && aiData.aiMouthSvg) {
+      return aiData.aiMouthSvg;
+    }
     switch (style) {
       case 'grin':
-        return `
-          <path d="M 452 514 Q 512 558 572 514 Z" fill="#ffffff" stroke="${ink}" stroke-width="9" stroke-linejoin="round" />
-        `;
+        return `<path d="M 452 514 Q 512 558 572 514 Z" fill="#ffffff" stroke="${ink}" stroke-width="9" stroke-linejoin="round" />`;
       case 'smirk':
-        return `
-          <path d="M 468 522 Q 516 534 562 508" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />
-        `;
+        return `<path d="M 468 522 Q 516 534 562 508" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />`;
       case 'neutral':
-        return `
-          <path d="M 468 522 L 556 522" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />
-        `;
+        return `<path d="M 468 522 L 556 522" fill="none" stroke="${ink}" stroke-width="10" stroke-linecap="round" />`;
       case 'openSmile':
         return `
           <path d="M 462 514 Q 512 524 562 514 C 556 552, 468 552, 462 514 Z" fill="#8b2d2d" stroke="${ink}" stroke-width="9" stroke-linejoin="round" />
@@ -634,23 +1633,28 @@
         `;
       case 'smile':
       default:
-        return `
-          <path d="M 456 516 Q 512 540 568 516" fill="none" stroke="${ink}" stroke-width="10.5" stroke-linecap="round" />
-        `;
+        return `<path d="M 456 516 Q 512 540 568 516" fill="none" stroke="${ink}" stroke-width="10.5" stroke-linecap="round" />`;
     }
   }
 
-  function renderBeard(style, hairColor, ink, sw) {
+  function renderBeard(style, hairColor, ink, sw, aiData, faceShape) {
+    const dy =
+      faceShape === 'ai_traced' && aiData && aiData.aiChinY
+        ? aiData.aiChinY - 612
+        : 0;
+    const wrap = (svg) =>
+      dy !== 0 ? `<g transform="translate(0, ${dy.toFixed(1)})">${svg}</g>` : svg;
+
     switch (style) {
       case 'none':
         return '';
       case 'full':
-        return `
+        return wrap(`
           <path d="M 380 468 C 384 548, 438 614, 512 614 C 586 614, 640 548, 644 468
                    C 634 494, 616 510, 586 508 C 562 506, 548 494, 512 494
                    C 476 494, 462 506, 438 508 C 408 510, 390 494, 380 468 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        `;
+        `);
       case 'mustache':
         return `
           <path d="M 454 504 C 468 486, 494 488, 512 496 C 530 488, 556 486, 570 504
@@ -658,20 +1662,20 @@
             fill="${hairColor}" stroke="${ink}" stroke-width="6" stroke-linejoin="round" />
         `;
       case 'goatee':
-        return `
+        return wrap(`
           <path d="M 464 554 C 470 598, 492 614, 512 614 C 532 614, 554 598, 560 554
                    C 542 562, 482 562, 464 554 Z"
             fill="${hairColor}" stroke="${ink}" stroke-width="8" stroke-linejoin="round" />
-        `;
+        `);
       case 'stubble':
       default:
-        return `
+        return wrap(`
           <path d="M 434 584 L 443 595 L 452 585 L 461 598 L 470 587 L 479 601 L 489 589
                    L 498 602 L 508 590 L 516 602 L 526 590 L 535 601 L 544 589 L 554 598
                    L 563 586 L 572 595 L 590 584
                    C 568 608, 540 614, 512 614 C 484 614, 456 608, 434 584 Z"
             fill="${hairColor}" />
-        `;
+        `);
     }
   }
 
@@ -680,46 +1684,29 @@
     const shadowSkin = shadeColor(skinColor, 0.83, 6);
     const shirtTrim = shadeColor(outfitColor, 1.18, 2);
 
-    // Arms + Neck base & shadows (same proportions as reference IMG_8599.jpeg)
     const armsAndNeck = `
       <defs>
-        <clipPath id="clip-neck">
-          <path d="M 440 586 L 584 586 L 584 712 L 440 712 Z" />
-        </clipPath>
-        <clipPath id="clip-arm-l">
-          <path d="M 248 855 L 336 855 L 328 1030 L 236 1030 Z" />
-        </clipPath>
-        <clipPath id="clip-arm-r">
-          <path d="M 688 855 L 776 855 L 788 1030 L 696 1030 Z" />
-        </clipPath>
+        <clipPath id="clip-neck"><path d="M 440 586 L 584 586 L 584 712 L 440 712 Z" /></clipPath>
+        <clipPath id="clip-arm-l"><path d="M 248 855 L 336 855 L 328 1030 L 236 1030 Z" /></clipPath>
+        <clipPath id="clip-arm-r"><path d="M 688 855 L 776 855 L 788 1030 L 696 1030 Z" /></clipPath>
       </defs>
-
-      <!-- Left & Right Lower Arms -->
       <path d="M 250 858 L 335 858 L 327 1030 L 236 1030 Z" fill="${skinColor}" />
-      <path d="M 244 855 C 272 874, 308 876, 338 866 L 338 898 C 304 906, 270 902, 240 886 Z"
-        fill="${shadowSkin}" clip-path="url(#clip-arm-l)" />
+      <path d="M 244 855 C 272 874, 308 876, 338 866 L 338 898 C 304 906, 270 902, 240 886 Z" fill="${shadowSkin}" clip-path="url(#clip-arm-l)" />
       <path d="M 250 858 L 236 1030 M 335 858 L 327 1030" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
 
       <path d="M 689 858 L 774 858 L 788 1030 L 697 1030 Z" fill="${skinColor}" />
-      <path d="M 686 866 C 716 876, 752 874, 780 855 L 784 886 C 754 902, 720 906, 686 898 Z"
-        fill="${shadowSkin}" clip-path="url(#clip-arm-r)" />
+      <path d="M 686 866 C 716 876, 752 874, 780 855 L 784 886 C 754 902, 720 906, 686 898 Z" fill="${shadowSkin}" clip-path="url(#clip-arm-r)" />
       <path d="M 689 858 L 697 1030 M 774 858 L 788 1030" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
 
-      <!-- Neck -->
       <path d="M 442 586 L 582 586 L 582 708 L 442 708 Z" fill="${skinColor}" />
-      <path d="M 438 592 C 472 624, 552 624, 586 592 L 586 644 C 546 664, 478 664, 438 644 Z"
-        fill="${shadowSkin}" clip-path="url(#clip-neck)" />
+      <path d="M 438 592 C 472 624, 552 624, 586 592 L 586 644 C 546 664, 478 664, 438 644 Z" fill="${shadowSkin}" clip-path="url(#clip-neck)" />
       <path d="M 442 590 L 442 630 M 582 590 L 582 630" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
     `;
 
     let shirt = '';
     if (outfitStyle === 'crewneck') {
       shirt = `
-        <path d="M 440 606 C 464 648, 560 648, 584 606
-                 C 644 628, 712 652, 740 694 L 788 852
-                 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862
-                 C 312 870, 270 868, 236 852 L 284 694
-                 C 312 652, 380 628, 440 606 Z"
+        <path d="M 440 606 C 464 648, 560 648, 584 606 C 644 628, 712 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 312 652, 380 628, 440 606 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
         <path d="M 432 612 C 462 666, 562 666, 592 612" fill="none" stroke="${ink}" stroke-width="${Math.max(8, sw - 2)}" stroke-linecap="round" />
         <line x1="338" y1="818" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
@@ -727,14 +1714,9 @@
       `;
     } else if (outfitStyle === 'hoodie') {
       shirt = `
-        <path d="M 420 594 C 460 658, 564 658, 604 594
-                 C 662 622, 714 652, 740 694 L 788 852
-                 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862
-                 C 312 870, 270 868, 236 852 L 284 694
-                 C 310 652, 362 622, 420 594 Z"
+        <path d="M 420 594 C 460 658, 564 658, 604 594 C 662 622, 714 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 310 652, 362 622, 420 594 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 412 598 C 430 676, 488 696, 512 696 C 536 696, 594 676, 612 598"
-          fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
+        <path d="M 412 598 C 430 676, 488 696, 512 696 C 536 696, 594 676, 612 598" fill="none" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
         <line x1="478" y1="686" x2="474" y2="790" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
         <line x1="546" y1="686" x2="550" y2="790" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
         <line x1="338" y1="818" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
@@ -742,16 +1724,10 @@
       `;
     } else if (outfitStyle === 'buttonup') {
       shirt = `
-        <path d="M 438 602 L 512 690 L 586 602
-                 C 646 626, 712 652, 740 694 L 788 852
-                 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862
-                 C 312 870, 270 868, 236 852 L 284 694
-                 C 312 652, 378 626, 438 602 Z"
+        <path d="M 438 602 L 512 690 L 586 602 C 646 626, 712 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 312 652, 378 626, 438 602 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <path d="M 438 594 C 422 618, 418 648, 428 678 L 496 694 L 444 596 Z"
-          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        <path d="M 586 594 C 602 618, 606 648, 596 678 L 528 694 L 580 596 Z"
-          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+        <path d="M 438 594 C 422 618, 418 648, 428 678 L 496 694 L 444 596 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+        <path d="M 586 594 C 602 618, 606 648, 596 678 L 528 694 L 580 596 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
         <line x1="512" y1="692" x2="512" y2="1030" stroke="${ink}" stroke-width="8" stroke-linecap="round" />
         <circle cx="512" cy="754" r="7" fill="${ink}" />
         <circle cx="512" cy="834" r="7" fill="${ink}" />
@@ -760,43 +1736,27 @@
         <line x1="686" y1="818" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
       `;
     } else if (outfitStyle === 'suit') {
-      const tieColor = '#8b2635';
       shirt = `
-        <path d="M 438 602 L 512 840 L 586 602
-                 C 646 626, 712 652, 740 694 L 788 852
-                 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862
-                 C 312 870, 270 868, 236 852 L 284 694
-                 C 312 652, 378 626, 438 602 Z"
+        <path d="M 438 602 L 512 840 L 586 602 C 646 626, 712 652, 740 694 L 788 852 C 754 868, 712 870, 686 862 L 690 1030 L 334 1030 L 338 862 C 312 870, 270 868, 236 852 L 284 694 C 312 652, 378 626, 438 602 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
         <polygon points="442,602 582,602 512,835" fill="#f3f5f7" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        <polygon points="496,650 528,650 522,684 534,798 512,835 490,798 502,684" fill="${tieColor}" stroke="${ink}" stroke-width="8" stroke-linejoin="round" />
+        <polygon points="496,650 528,650 522,684 534,798 512,835 490,798 502,684" fill="#8b2635" stroke="${ink}" stroke-width="8" stroke-linejoin="round" />
         <path d="M 438 602 L 402 688 L 444 720 L 424 756 L 512 840" fill="none" stroke="${ink}" stroke-width="${Math.max(8, sw - 2)}" stroke-linejoin="round" />
         <path d="M 586 602 L 622 688 L 580 720 L 600 756 L 512 840" fill="none" stroke="${ink}" stroke-width="${Math.max(8, sw - 2)}" stroke-linejoin="round" />
         <line x1="338" y1="818" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
         <line x1="686" y1="818" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
       `;
     } else {
-      // Polo Shirt matching reference IMG_8599.jpeg
       shirt = `
-        <path d="M 438 602 L 512 694 L 586 602
-                 C 648 624, 712 650, 740 694 L 788 850
-                 C 754 866, 712 868, 686 858 L 690 1030 L 334 1030 L 338 858
-                 C 312 868, 270 866, 236 850 L 284 694
-                 C 312 650, 376 624, 438 602 Z"
+        <path d="M 438 602 L 512 694 L 586 602 C 648 624, 712 650, 740 694 L 788 850 C 754 866, 712 868, 686 858 L 690 1030 L 334 1030 L 338 858 C 312 868, 270 866, 236 850 L 284 694 C 312 650, 376 624, 438 602 Z"
           fill="${outfitColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
-        <!-- Sleeve Cuff Bands -->
         <path d="M 244 834 C 274 848, 308 850, 338 842" fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
         <path d="M 780 834 C 750 848, 716 850, 686 842" fill="none" stroke="${ink}" stroke-width="7" stroke-linecap="round" />
-        <!-- Side Torso Seam Lines -->
         <line x1="338" y1="812" x2="334" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
         <line x1="686" y1="812" x2="690" y2="1030" stroke="${ink}" stroke-width="${sw}" stroke-linecap="round" />
-        <!-- Placket Box -->
         <rect x="490" y="672" width="36" height="134" rx="8" fill="${shirtTrim}" stroke="${ink}" stroke-width="7" />
-        <!-- Left & Right Polo Collar Flaps -->
-        <path d="M 438 590 C 414 612, 410 644, 422 678 L 494 698 C 482 666, 464 624, 444 590 Z"
-          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
-        <path d="M 586 590 C 610 612, 614 644, 602 678 L 530 698 C 542 666, 560 624, 580 590 Z"
-          fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+        <path d="M 438 590 C 414 612, 410 644, 422 678 L 494 698 C 482 666, 464 624, 444 590 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
+        <path d="M 586 590 C 610 612, 614 644, 602 678 L 530 698 C 542 666, 560 624, 580 590 Z" fill="${shirtTrim}" stroke="${ink}" stroke-width="${Math.max(8, sw - 3)}" stroke-linejoin="round" />
       `;
     }
 
@@ -807,9 +1767,7 @@
     const r = getCornerRadius(stateObj.iconShape, 1024);
     const rxAttr = r > 0 ? `rx="${r}" ry="${r}"` : '';
 
-    if (stateObj.bgType === 'transparent') {
-      return { defs: '', bg: '' };
-    }
+    if (stateObj.bgType === 'transparent') return { defs: '', bg: '' };
     if (stateObj.bgType === 'gradient') {
       const rad = (stateObj.gradAngle * Math.PI) / 180;
       const x1 = (50 - Math.cos(rad) * 50).toFixed(1);
@@ -841,7 +1799,7 @@
     const rxAttr = r > 0 ? `rx="${r}" ry="${r}"` : '';
     const clipId = `iconShapeClip_${idSuffix}`;
     const { defs: bgDefs, bg: bgRect } = renderBackgroundSvgLayer(stateObj, idSuffix);
-    const { headPath } = getFacePaths(stateObj.faceShape);
+    const { headPath } = getFacePaths(stateObj.faceShape, stateObj.aiData);
 
     const transformAttr =
       scale === 1
@@ -858,7 +1816,7 @@
       <g clip-path="url(#${clipId})">
         ${bgRect}
         <g ${transformAttr}>
-          ${renderBackHair(stateObj.hairStyle, stateObj.hairColor, ink, sw)}
+          ${renderBackHair(stateObj.hairStyle, stateObj.hairColor, ink, sw, stateObj.aiData)}
           ${renderOutfitAndLimbs(stateObj)}
 
           <!-- Ears -->
@@ -876,16 +1834,16 @@
           <path d="${headPath}" fill="${stateObj.skinColor}" stroke="${ink}" stroke-width="${sw}" stroke-linejoin="round" />
 
           <!-- Facial Hair -->
-          ${renderBeard(stateObj.beardStyle, stateObj.hairColor, ink, sw)}
+          ${renderBeard(stateObj.beardStyle, stateObj.hairColor, ink, sw, stateObj.aiData, stateObj.faceShape)}
 
           <!-- Features -->
-          ${renderEyebrows(stateObj.eyebrowStyle, '#4b4341')}
-          ${renderEyes(stateObj.eyeStyle, ink)}
+          ${renderEyebrows(stateObj.eyebrowStyle, '#4b4341', stateObj.aiData)}
+          ${renderEyes(stateObj.eyeStyle, ink, stateObj.aiData)}
           ${renderNose(stateObj.noseStyle, ink)}
-          ${renderMouth(stateObj.mouthStyle, ink)}
+          ${renderMouth(stateObj.mouthStyle, ink, stateObj.aiData)}
 
           <!-- Front Hair -->
-          ${renderFrontHair(stateObj.hairStyle, stateObj.hairColor, ink, sw)}
+          ${renderFrontHair(stateObj.hairStyle, stateObj.hairColor, ink, sw, stateObj.aiData)}
 
           <!-- Eyeglasses -->
           ${renderGlasses(stateObj.glassesStyle, stateObj.glassesColor)}
@@ -894,245 +1852,7 @@
     </svg>`;
   }
 
-  // Photo Analyzer
-  function analyzeUploadedPhoto(img) {
-    const size = 256;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-
-    // Center-crop square fit
-    const minDim = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
-    const sx = ((img.naturalWidth || img.width) - minDim) / 2;
-    const sy = ((img.naturalHeight || img.height) - minDim) / 2;
-    ctx.drawImage(img, sx, sy, minDim, minDim, 0, 0, size, size);
-
-    const data = ctx.getImageData(0, 0, size, size).data;
-    const getPx = (x, y) => {
-      const ix = clamp(Math.round(x), 0, size - 1);
-      const iy = clamp(Math.round(y), 0, size - 1);
-      const idx = (iy * size + ix) * 4;
-      return { r: data[idx], g: data[idx + 1], b: data[idx + 2], a: data[idx + 3] };
-    };
-    const luma = (c) => 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
-
-    // 1. Sample 4 corners to detect solid background
-    const corners = [getPx(6, 6), getPx(size - 7, 6), getPx(6, size - 7), getPx(size - 7, size - 7)];
-    const cornerAvg = {
-      r: Math.round(corners.reduce((a, c) => a + c.r, 0) / 4),
-      g: Math.round(corners.reduce((a, c) => a + c.g, 0) / 4),
-      b: Math.round(corners.reduce((a, c) => a + c.b, 0) / 4),
-    };
-    const bgUniform = corners.every((c) => colorDistance(c, cornerAvg) < 35);
-
-    // 2. Find subject bounding box if uniform background exists
-    let minX = 0, maxX = size - 1, minY = 0, maxY = size - 1;
-    if (bgUniform) {
-      minX = size;
-      maxX = 0;
-      minY = size;
-      maxY = 0;
-      for (let y = 0; y < size; y += 2) {
-        for (let x = 0; x < size; x += 2) {
-          const p = getPx(x, y);
-          if (colorDistance(p, cornerAvg) > 32) {
-            if (x < minX) minX = x;
-            if (x > maxX) maxX = x;
-            if (y < minY) minY = y;
-            if (y > maxY) maxY = y;
-          }
-        }
-      }
-      if (maxX - minX < 40 || maxY - minY < 40) {
-        minX = 0; maxX = size - 1; minY = 0; maxY = size - 1;
-      }
-    }
-
-    const bw = maxX - minX;
-    const bh = maxY - minY;
-    const relPx = (rx, ry) => getPx(minX + rx * bw, minY + ry * bh);
-
-    // Helper for median color in region
-    function sampleZone(rx0, ry0, rx1, ry1, filterFn, skipBgFilter = false) {
-      const samples = [];
-      for (let ry = ry0; ry <= ry1; ry += 0.025) {
-        for (let rx = rx0; rx <= rx1; rx += 0.025) {
-          const p = relPx(rx, ry);
-          if (skipBgFilter || !bgUniform || colorDistance(p, cornerAvg) > 28) {
-            if (!filterFn || filterFn(p)) {
-              samples.push(p);
-            }
-          }
-        }
-      }
-      if (!samples.length) return null;
-      const rs = samples.map((s) => s.r).sort((a, b) => a - b);
-      const gs = samples.map((s) => s.g).sort((a, b) => a - b);
-      const bs = samples.map((s) => s.b).sort((a, b) => a - b);
-      const mid = Math.floor(samples.length / 2);
-      return { r: rs[mid], g: gs[mid], b: bs[mid], count: samples.length };
-    }
-
-    // 3. Skin tone (mid-cheek & lower-forehead bands, preferring warm skin tones)
-    const isWarmSkin = (p) => luma(p) > 78 && luma(p) < 248 && p.r >= p.g - 6 && p.r >= p.b;
-    const leftCheek = sampleZone(0.37, 0.31, 0.45, 0.42, isWarmSkin, true);
-    const rightCheek = sampleZone(0.55, 0.31, 0.63, 0.42, isWarmSkin, true);
-    const forehead = sampleZone(0.41, 0.19, 0.59, 0.25, isWarmSkin, true);
-    const skinCandidates = [leftCheek, rightCheek, forehead].filter(Boolean);
-    let skinSample = null;
-    if (skinCandidates.length) {
-      // Pick the brightest warm skin candidate to avoid hair/glasses tint
-      skinCandidates.sort((a, b) => luma(b) - luma(a));
-      skinSample = skinCandidates[0];
-    }
-    const detectedSkinHex = skinSample ? rgbToHex(skinSample.r, skinSample.g, skinSample.b) : REFERENCE_DEFAULTS.skinColor;
-    const skinLum = skinSample ? luma(skinSample) : 185;
-
-    // 4. Hair color (top crown region)
-    const hairSample = sampleZone(0.35, 0.02, 0.65, 0.11, (p) => {
-      if (!skinSample) return true;
-      return colorDistance(p, skinSample) > 26;
-    });
-    const detectedHairHex = hairSample ? rgbToHex(hairSample.r, hairSample.g, hairSample.b) : REFERENCE_DEFAULTS.hairColor;
-
-    // 5. Hair silhouette length (check side edges beside jaw/neck at ry=0.35..0.54)
-    let sideHairHits = 0;
-    for (let ry = 0.36; ry <= 0.52; ry += 0.04) {
-      for (const rx of [0.22, 0.27, 0.73, 0.78]) {
-        const sp = relPx(rx, ry);
-        if (hairSample && colorDistance(sp, hairSample) < 52) {
-          sideHairHits++;
-          break;
-        }
-      }
-    }
-    let detectedHairStyle = 'cowlick';
-    if (!hairSample || (skinSample && colorDistance(hairSample, skinSample) < 25)) {
-      detectedHairStyle = 'buzz';
-    } else if (sideHairHits >= 3) {
-      detectedHairStyle = 'longwaves';
-    }
-
-    // 6. Glasses detection (check bridge band x=0.47..0.53, y=0.22..0.33 and outer rim)
-    let bridgeContrastHits = 0;
-    const glassesPixels = [];
-    for (let ry = 0.23; ry <= 0.32; ry += 0.012) {
-      for (const rx of [0.49, 0.50, 0.51]) {
-        const p = relPx(rx, ry);
-        if (skinSample && colorDistance(p, skinSample) > 45) {
-          if (!hairSample || colorDistance(p, hairSample) > 18 || luma(p) > 45) {
-            bridgeContrastHits++;
-            glassesPixels.push(p);
-          }
-        }
-      }
-    }
-    const hasGlasses = bridgeContrastHits >= 2;
-    let detectedGlassesColor = REFERENCE_DEFAULTS.glassesColor;
-    if (glassesPixels.length) {
-      const gAvg = {
-        r: Math.round(glassesPixels.reduce((a, c) => a + c.r, 0) / glassesPixels.length),
-        g: Math.round(glassesPixels.reduce((a, c) => a + c.g, 0) / glassesPixels.length),
-        b: Math.round(glassesPixels.reduce((a, c) => a + c.b, 0) / glassesPixels.length),
-      };
-      detectedGlassesColor = rgbToHex(gAvg.r, gAvg.g, gAvg.b);
-    }
-
-    // 7. Facial hair / Chin stubble detection (y=0.45..0.52, x=0.42..0.58)
-    let darkChinCount = 0;
-    let totalChinCount = 0;
-    for (let ry = 0.45; ry <= 0.52; ry += 0.012) {
-      for (let rx = 0.42; rx <= 0.58; rx += 0.025) {
-        const p = relPx(rx, ry);
-        totalChinCount++;
-        if (luma(p) < skinLum - 45) darkChinCount++;
-      }
-    }
-    const chinRatio = totalChinCount ? darkChinCount / totalChinCount : 0;
-    const detectedBeardStyle = chinRatio > 0.35 ? 'full' : chinRatio > 0.09 ? 'stubble' : 'none';
-
-    // 8. Outfit color & collar type (y=0.72..0.90, x=0.36..0.64)
-    const shirtSample = sampleZone(0.36, 0.72, 0.64, 0.90, (p) => {
-      if (!skinSample) return true;
-      return colorDistance(p, skinSample) > 25;
-    });
-    const detectedOutfitHex = shirtSample ? rgbToHex(shirtSample.r, shirtSample.g, shirtSample.b) : REFERENCE_DEFAULTS.outfitColor;
-
-    // Check V-neck skin opening at y=0.55..0.62
-    let neckVHits = 0;
-    if (skinSample) {
-      for (let ry = 0.55; ry <= 0.62; ry += 0.015) {
-        if (colorDistance(relPx(0.5, ry), skinSample) < 55) neckVHits++;
-      }
-    }
-    const detectedOutfitStyle = neckVHits >= 2 ? 'polo' : 'crewneck';
-
-    return {
-      bgUniform,
-      detectedBgHex: bgUniform ? rgbToHex(cornerAvg.r, cornerAvg.g, cornerAvg.b) : null,
-      skinColor: detectedSkinHex,
-      hairColor: detectedHairHex,
-      hairStyle: detectedHairStyle,
-      glassesStyle: hasGlasses ? 'roundedSquare' : 'none',
-      glassesColor: detectedGlassesColor,
-      beardStyle: detectedBeardStyle,
-      outfitStyle: detectedOutfitStyle,
-      outfitColor: detectedOutfitHex,
-    };
-  }
-
-  function applyPhotoAnalysis(analysis, includeBackground = false) {
-    if (!analysis) return;
-    state.skinColor = analysis.skinColor;
-    state.hairColor = analysis.hairColor;
-    state.hairStyle = analysis.hairStyle;
-    state.glassesStyle = analysis.glassesStyle;
-    state.glassesColor = analysis.glassesColor;
-    state.beardStyle = analysis.beardStyle;
-    state.outfitStyle = analysis.outfitStyle;
-    state.outfitColor = analysis.outfitColor;
-    if (includeBackground && analysis.bgUniform && analysis.detectedBgHex) {
-      setSolidBgColor(analysis.detectedBgHex);
-    }
-    renderAnalysisChips(analysis);
-    syncControlsToState();
-    renderActiveOutput();
-  }
-
-  function renderAnalysisChips(analysis) {
-    if (!analysis) return;
-    const chips = [
-      { label: 'Skin', color: analysis.skinColor },
-      { label: 'Hair', color: analysis.hairColor },
-      { label: 'Outfit', color: analysis.outfitColor },
-    ];
-    if (analysis.glassesStyle !== 'none') {
-      chips.push({ label: 'Glasses', color: analysis.glassesColor });
-    }
-    el.analysisChips.innerHTML = chips
-      .map(
-        (c) => `
-      <span class="chip-item">
-        <span class="chip-dot" style="background:${c.color}"></span>
-        <span>${c.label}: ${c.color.toUpperCase()}</span>
-      </span>`
-      )
-      .join('');
-
-    const traits = [
-      analysis.glassesStyle !== 'none' ? 'Glasses detected' : 'No glasses',
-      analysis.beardStyle === 'full'
-        ? 'Full beard'
-        : analysis.beardStyle === 'stubble'
-        ? 'Chin stubble'
-        : 'Clean shaven',
-      analysis.outfitStyle === 'polo' ? 'Collar shirt' : 'Crewneck',
-    ];
-    el.analysisSummaryText.textContent = traits.join(' · ');
-  }
-
-  // Direct Photo Cutout & Vectorizer (Canvas)
+  // AI Neural Toon Portrait Renderer (Semantic Cel-Shaded Vector Canvas)
   function renderPhotoCutoutCanvas() {
     const canvas = el.cutoutCanvas;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -1142,7 +1862,6 @@
 
     if (!state.sourceImage) return;
 
-    // 1. Draw custom background
     ctx.save();
     const cornerR = getCornerRadius(state.iconShape, W);
     if (cornerR > 0) {
@@ -1151,24 +1870,23 @@
       ctx.clip();
     }
 
+    // 1. Paint Custom Background
     if (state.bgType === 'solid') {
       ctx.fillStyle = state.bgColor;
       ctx.fillRect(0, 0, W, H);
     } else if (state.bgType === 'gradient') {
       const rad = (state.gradAngle * Math.PI) / 180;
-      const cx = W / 2;
-      const cy = H / 2;
-      const dx = Math.cos(rad) * (W / 2);
-      const dy = Math.sin(rad) * (H / 2);
-      const grad = ctx.createLinearGradient(cx - dx, cy - dy, cx + dx, cy + dy);
+      const dx = Math.cos(rad) * 512;
+      const dy = Math.sin(rad) * 512;
+      const grad = ctx.createLinearGradient(512 - dx, 512 - dy, 512 + dx, 512 + dy);
       grad.addColorStop(0, state.gradColor1);
       grad.addColorStop(1, state.gradColor2);
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
     }
 
-    // 2. Process foreground image on an offscreen 512x512 working buffer for instant responsiveness
-    const workSize = 512;
+    // 2. Render aligned person onto 360x360 offscreen buffer
+    const workSize = 360;
     const off = document.createElement('canvas');
     off.width = workSize;
     off.height = workSize;
@@ -1177,50 +1895,177 @@
     const img = state.sourceImage;
     const iw = img.naturalWidth || img.width;
     const ih = img.naturalHeight || img.height;
-    const minDim = Math.min(iw, ih);
-    const sx = (iw - minDim) / 2;
-    const sy = (ih - minDim) / 2;
-    octx.drawImage(img, sx, sy, minDim, minDim, 0, 0, workSize, workSize);
+    const ai = state.aiData;
+    const hasNeuralMask = !!(ai && ai.maskData && ai.hasFace && ai.transform);
+
+    if (hasNeuralMask && state.toonAutoFrame) {
+      // Align using MediaPipe face landmarks to match reference framing (eyeMid -> 512, 428)
+      const scaleFactor = workSize / 1024;
+      const t = ai.transform;
+      const srcScale = t.scale * (ai.W / iw) * scaleFactor * (state.avatarScale / 100);
+      octx.save();
+      octx.translate(workSize * 0.5, workSize * (428 / 1024));
+      octx.rotate(-t.angle);
+      octx.scale(srcScale, srcScale);
+      octx.translate(-t.eyeMidX * (iw / ai.W), -t.eyeMidY * (ih / ai.H));
+      octx.drawImage(img, 0, 0, iw, ih);
+      octx.restore();
+    } else {
+      const minDim = Math.min(iw, ih);
+      const sx = (iw - minDim) / 2;
+      const sy = (ih - minDim) / 2;
+      const sc = state.avatarScale / 100;
+      const dw = workSize * sc;
+      const dh = workSize * sc;
+      octx.drawImage(img, sx, sy, minDim, minDim, (workSize - dw) / 2, workSize - dh, dw, dh);
+    }
 
     const imgData = octx.getImageData(0, 0, workSize, workSize);
     const px = imgData.data;
 
-    // Optional Cel-Shade Vectorizer Filter (color quantization + ink edge overlay)
-    if (state.cutoutVectorize) {
-      const levels = state.cutoutPosterLevels;
-      const step = 255 / (levels - 1);
-      const inkWeight = state.cutoutInkStrength / 100;
-      const origCopy = new Uint8ClampedArray(px);
-      const lumaAt = (x, y) => {
-        const cx = clamp(x, 0, workSize - 1);
-        const cy = clamp(y, 0, workSize - 1);
-        const i = (cy * workSize + cx) * 4;
-        return 0.299 * origCopy[i] + 0.587 * origCopy[i + 1] + 0.114 * origCopy[i + 2];
-      };
+    // Build aligned semantic class map (0=bg, 1=hair, 2=bodySkin, 3=faceSkin, 4=clothes, 5=acc)
+    const total = workSize * workSize;
+    const clsGrid = new Uint8Array(total);
+    if (hasNeuralMask) {
+      const t = ai.transform;
+      const scaleFactor = workSize / 1024;
+      const sc = state.toonAutoFrame
+        ? t.scale * scaleFactor * (state.avatarScale / 100)
+        : 1;
+      for (let y = 0; y < workSize; y++) {
+        for (let x = 0; x < workSize; x++) {
+          let sx, sy;
+          if (state.toonAutoFrame) {
+            const dx = (x - workSize * 0.5) / sc;
+            const dy = (y - workSize * (428 / 1024)) / sc;
+            const cos = Math.cos(t.angle);
+            const sin = Math.sin(t.angle);
+            sx = t.eyeMidX + (dx * cos - dy * sin);
+            sy = t.eyeMidY + (dx * sin + dy * cos);
+          } else {
+            sx = (x / workSize) * ai.W;
+            sy = (y / workSize) * ai.H;
+          }
+          if (sx >= 0 && sx < ai.W && sy >= 0 && sy < ai.H) {
+            const mx = clamp(Math.floor((sx / ai.W) * ai.maskW), 0, ai.maskW - 1);
+            const my = clamp(Math.floor((sy / ai.H) * ai.maskH), 0, ai.maskH - 1);
+            clsGrid[y * workSize + x] = ai.maskData[my * ai.maskW + mx];
+          }
+        }
+      }
+    }
 
+    // 3. Semantic Flat Cel-Shade Vectorizer
+    if (state.cutoutVectorize) {
+      // Smooth photographic skin/hair noise with 3x3 edge-aware bilateral pass
+      const smooth = new Uint8ClampedArray(px.length);
       for (let y = 0; y < workSize; y++) {
         for (let x = 0; x < workSize; x++) {
           const i = (y * workSize + x) * 4;
-          // Quantize to flat color bands
-          let r = Math.round(origCopy[i] / step) * step;
-          let g = Math.round(origCopy[i + 1] / step) * step;
-          let b = Math.round(origCopy[i + 2] / step) * step;
+          const cr = px[i], cg = px[i + 1], cb = px[i + 2];
+          let sr = 0, sg = 0, sb = 0, wSum = 0;
+          for (let dy = -2; dy <= 2; dy++) {
+            const cy = clamp(y + dy, 0, workSize - 1);
+            for (let dx = -2; dx <= 2; dx++) {
+              const cx = clamp(x + dx, 0, workSize - 1);
+              const ni = (cy * workSize + cx) * 4;
+              const diff = Math.abs(px[ni] - cr) + Math.abs(px[ni + 1] - cg) + Math.abs(px[ni + 2] - cb);
+              const w = diff < 85 ? 1 : 0.08;
+              sr += px[ni] * w;
+              sg += px[ni + 1] * w;
+              sb += px[ni + 2] * w;
+              wSum += w;
+            }
+          }
+          smooth[i] = sr / wSum;
+          smooth[i + 1] = sg / wSum;
+          smooth[i + 2] = sb / wSum;
+          smooth[i + 3] = px[i + 3];
+        }
+      }
 
-          // Sobel gradient for bold ink outlines
+      const bands = clamp(state.cutoutPosterLevels, 2, 8);
+      const inkWeight = state.cutoutInkStrength / 100;
+      const lumAt = (x, y) => {
+        const cx = clamp(x, 0, workSize - 1);
+        const cy = clamp(y, 0, workSize - 1);
+        const i = (cy * workSize + cx) * 4;
+        return 0.299 * smooth[i] + 0.587 * smooth[i + 1] + 0.114 * smooth[i + 2];
+      };
+
+      // Palette bases per semantic class for ultra-clean flat vector aesthetic
+      const baseSkin = hexToRgb(state.skinColor);
+      const shadowSkin = hexToRgb(shadeColor(state.skinColor, 0.84, 6));
+      const baseHair = hexToRgb(state.hairColor);
+      const baseOutfit = hexToRgb(state.outfitColor);
+      const shadowOutfit = hexToRgb(shadeColor(state.outfitColor, 0.82, 0));
+
+      const skinLumRef = 0.299 * baseSkin.r + 0.587 * baseSkin.g + 0.114 * baseSkin.b;
+
+      for (let y = 0; y < workSize; y++) {
+        for (let x = 0; x < workSize; x++) {
+          const idx = y * workSize + x;
+          const i = idx * 4;
+          const cls = hasNeuralMask ? clsGrid[idx] : 0;
+          const l = lumAt(x, y);
+
+          let r, g, b;
+          if (hasNeuralMask && (cls === 2 || cls === 3)) {
+            // Flat 2-tone cel skin, preserving dark pupils/lashes/stubble
+            if (l < skinLumRef * 0.48) {
+              r = 24; g = 24; b = 26;
+            } else if (l < skinLumRef * 0.84) {
+              r = shadowSkin.r; g = shadowSkin.g; b = shadowSkin.b;
+            } else {
+              r = baseSkin.r; g = baseSkin.g; b = baseSkin.b;
+            }
+          } else if (hasNeuralMask && cls === 1) {
+            r = l < 40 ? 22 : baseHair.r;
+            g = l < 40 ? 23 : baseHair.g;
+            b = l < 40 ? 24 : baseHair.b;
+          } else if (hasNeuralMask && cls === 4) {
+            const outLum = 0.299 * baseOutfit.r + 0.587 * baseOutfit.g + 0.114 * baseOutfit.b;
+            if (l < outLum * 0.72) {
+              r = shadowOutfit.r; g = shadowOutfit.g; b = shadowOutfit.b;
+            } else {
+              r = baseOutfit.r; g = baseOutfit.g; b = baseOutfit.b;
+            }
+          } else {
+            const step = 255 / bands;
+            r = Math.round(smooth[i] / step) * step;
+            g = Math.round(smooth[i + 1] / step) * step;
+            b = Math.round(smooth[i + 2] / step) * step;
+          }
+
+          // Bold ink contours on semantic boundaries AND internal feature gradients
+          let isBoundaryInk = false;
+          if (hasNeuralMask && cls > 0) {
+            for (let dy = -1; dy <= 1 && !isBoundaryInk; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                const nCls = clsGrid[clamp(y + dy, 0, workSize - 1) * workSize + clamp(x + dx, 0, workSize - 1)];
+                // Draw ink outline between person & bg, hair & face, face & neck/clothes
+                if (nCls !== cls && !(cls === 2 && nCls === 3) && !(cls === 3 && nCls === 2)) {
+                  isBoundaryInk = true;
+                  break;
+                }
+              }
+            }
+          }
+
           const gx =
-            -lumaAt(x - 1, y - 1) + lumaAt(x + 1, y - 1) -
-            2 * lumaAt(x - 1, y) + 2 * lumaAt(x + 1, y) -
-            lumaAt(x - 1, y + 1) + lumaAt(x + 1, y + 1);
+            -lumAt(x - 1, y - 1) + lumAt(x + 1, y - 1) -
+            2 * lumAt(x - 1, y) + 2 * lumAt(x + 1, y) -
+            lumAt(x - 1, y + 1) + lumAt(x + 1, y + 1);
           const gy =
-            -lumaAt(x - 1, y - 1) - 2 * lumaAt(x, y - 1) - lumaAt(x + 1, y - 1) +
-            lumaAt(x - 1, y + 1) + 2 * lumaAt(x, y + 1) + lumaAt(x + 1, y + 1);
-          const mag = Math.sqrt(gx * gx + gy * gy);
+            -lumAt(x - 1, y - 1) - 2 * lumAt(x, y - 1) - lumAt(x + 1, y - 1) +
+            lumAt(x - 1, y + 1) + 2 * lumAt(x, y + 1) + lumAt(x + 1, y + 1);
+          const mag = Math.hypot(gx, gy);
 
-          if (mag > 125 - inkWeight * 65) {
-            const darken = Math.max(0.08, 1 - inkWeight * 0.92);
-            r = Math.round(r * darken);
-            g = Math.round(g * darken);
-            b = Math.round(b * darken);
+          if ((isBoundaryInk && inkWeight > 0.15) || mag > 135 - inkWeight * 70) {
+            const dark = Math.max(0.08, 1 - inkWeight * 0.95);
+            r = Math.round(r * dark);
+            g = Math.round(g * dark);
+            b = Math.round(b * dark);
           }
 
           px[i] = r;
@@ -1230,89 +2075,78 @@
       }
     }
 
-    // Background removal via border-seeded flood fill + edge fringe clean
+    // 4. Background Removal (Neural Mask OR Flood Fill Fallback)
     if (state.cutoutRemoveBg) {
-      const total = workSize * workSize;
-      const visited = new Uint8Array(total);
-      const bgMask = new Uint8Array(total);
-      const tol = state.cutoutTolerance * 1.45;
-
-      // Seed color from top-left & top-right corners (using original unmodified pixels if vectorized)
-      const seedR = Math.round((px[0] + px[(workSize - 1) * 4]) / 2);
-      const seedG = Math.round((px[1] + px[(workSize - 1) * 4 + 1]) / 2);
-      const seedB = Math.round((px[2] + px[(workSize - 1) * 4 + 2]) / 2);
-
-      const queue = new Int32Array(total);
-      let head = 0;
-      let tail = 0;
-
-      const enqueue = (idx) => {
-        if (!visited[idx]) {
-          visited[idx] = 1;
-          queue[tail++] = idx;
+      if (hasNeuralMask) {
+        for (let idx = 0; idx < total; idx++) {
+          if (clsGrid[idx] === 0) {
+            px[idx * 4 + 3] = 0;
+          }
         }
-      };
+      } else {
+        const visited = new Uint8Array(total);
+        const bgMask = new Uint8Array(total);
+        const tol = state.cutoutTolerance * 1.45;
+        const seedR = Math.round((px[0] + px[(workSize - 1) * 4]) / 2);
+        const seedG = Math.round((px[1] + px[(workSize - 1) * 4 + 1]) / 2);
+        const seedB = Math.round((px[2] + px[(workSize - 1) * 4 + 2]) / 2);
 
-      for (let x = 0; x < workSize; x++) {
-        enqueue(x);
-        enqueue((workSize - 1) * workSize + x);
-      }
-      for (let y = 0; y < workSize; y++) {
-        enqueue(y * workSize);
-        enqueue(y * workSize + workSize - 1);
-      }
-
-      while (head < tail) {
-        const idx = queue[head++];
-        const p4 = idx * 4;
-        const dr = px[p4] - seedR;
-        const dg = px[p4 + 1] - seedG;
-        const db = px[p4 + 2] - seedB;
-        const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-        if (dist <= tol) {
-          bgMask[idx] = 1;
-          px[p4 + 3] = 0;
-          const x = idx % workSize;
-          const y = (idx / workSize) | 0;
-          if (x > 0) enqueue(idx - 1);
-          if (x < workSize - 1) enqueue(idx + 1);
-          if (y > 0) enqueue(idx - workSize);
-          if (y < workSize - 1) enqueue(idx + workSize);
+        const queue = new Int32Array(total);
+        let head = 0;
+        let tail = 0;
+        const enqueue = (idx) => {
+          if (!visited[idx]) {
+            visited[idx] = 1;
+            queue[tail++] = idx;
+          }
+        };
+        for (let x = 0; x < workSize; x++) {
+          enqueue(x);
+          enqueue((workSize - 1) * workSize + x);
         }
-      }
+        for (let y = 0; y < workSize; y++) {
+          enqueue(y * workSize);
+          enqueue(y * workSize + workSize - 1);
+        }
+        while (head < tail) {
+          const idx = queue[head++];
+          const p4 = idx * 4;
+          const dist = Math.hypot(px[p4] - seedR, px[p4 + 1] - seedG, px[p4 + 2] - seedB);
+          if (dist <= tol) {
+            bgMask[idx] = 1;
+            px[p4 + 3] = 0;
+            const x = idx % workSize;
+            const y = (idx / workSize) | 0;
+            if (x > 0) enqueue(idx - 1);
+            if (x < workSize - 1) enqueue(idx + 1);
+            if (y > 0) enqueue(idx - workSize);
+            if (y < workSize - 1) enqueue(idx + workSize);
+          }
+        }
 
-      // Edge de-spill & feather clean so original background color fringe disappears cleanly
-      const feather = state.cutoutFeather;
-      if (feather > 0) {
-        const alphaCopy = new Uint8ClampedArray(total);
-        for (let i = 0; i < total; i++) alphaCopy[i] = px[i * 4 + 3];
-
-        for (let y = 1; y < workSize - 1; y++) {
-          for (let x = 1; x < workSize - 1; x++) {
-            const idx = y * workSize + x;
-            if (bgMask[idx]) continue;
-
-            // Check distance to nearest bg pixel within 2px
-            let nearBg = false;
-            for (let dy = -2; dy <= 2 && !nearBg; dy++) {
-              for (let dx = -2; dx <= 2; dx++) {
-                const nIdx = clamp(y + dy, 0, workSize - 1) * workSize + clamp(x + dx, 0, workSize - 1);
-                if (bgMask[nIdx]) {
-                  nearBg = true;
-                  break;
+        const feather = state.cutoutFeather;
+        if (feather > 0) {
+          const alphaCopy = new Uint8ClampedArray(total);
+          for (let i = 0; i < total; i++) alphaCopy[i] = px[i * 4 + 3];
+          for (let y = 1; y < workSize - 1; y++) {
+            for (let x = 1; x < workSize - 1; x++) {
+              const idx = y * workSize + x;
+              if (bgMask[idx]) continue;
+              let nearBg = false;
+              for (let dy = -2; dy <= 2 && !nearBg; dy++) {
+                for (let dx = -2; dx <= 2; dx++) {
+                  if (bgMask[clamp(y + dy, 0, workSize - 1) * workSize + clamp(x + dx, 0, workSize - 1)]) {
+                    nearBg = true;
+                    break;
+                  }
                 }
               }
-            }
-
-            if (nearBg) {
-              const p4 = idx * 4;
-              const dr = px[p4] - seedR;
-              const dg = px[p4 + 1] - seedG;
-              const db = px[p4 + 2] - seedB;
-              const dist = Math.sqrt(dr * dr + dg * dg + db * db);
-              if (dist < tol * (1 + feather * 0.14)) {
-                const factor = clamp((dist - tol * 0.85) / (tol * 0.65), 0, 1);
-                px[p4 + 3] = Math.round(alphaCopy[idx] * factor);
+              if (nearBg) {
+                const p4 = idx * 4;
+                const d = Math.hypot(px[p4] - seedR, px[p4 + 1] - seedG, px[p4 + 2] - seedB);
+                if (d < tol * (1 + feather * 0.14)) {
+                  px[p4 + 3] = Math.round(alphaCopy[idx] * clamp((d - tol * 0.85) / (tol * 0.65), 0, 1));
+                }
               }
             }
           }
@@ -1321,18 +2155,130 @@
     }
 
     octx.putImageData(imgData, 0, 0);
-
-    // Draw scaled subject onto main 1024x1024 canvas
-    const scale = state.avatarScale / 100;
-    const drawW = W * scale;
-    const drawH = H * scale;
-    const drawX = (W - drawW) / 2;
-    const drawY = H - drawH;
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(off, drawX, drawY, drawW, drawH);
-
+    ctx.drawImage(off, 0, 0, W, H);
     ctx.restore();
+  }
+
+  // Optional Cloud Generative AI (Gemini Image Generation)
+  async function generateWithGeminiAI() {
+    const apiKey = el.geminiApiKeyInput.value.trim();
+    if (!apiKey) {
+      showToast('Please paste your Google Gemini API Key first.');
+      return;
+    }
+    if (!state.sourceImage) return;
+
+    try {
+      localStorage.setItem('avatar_studio_gemini_key', apiKey);
+    } catch (_) {}
+
+    el.geminiGenerateBtn.disabled = true;
+    el.geminiStatusText.textContent = 'Generating AI vector avatar via Gemini...';
+
+    try {
+      const toJpegBase64 = (imgOrUrl) =>
+        new Promise((resolve) => {
+          const run = (im) => {
+            const c = document.createElement('canvas');
+            c.width = 512;
+            c.height = 512;
+            const ctx = c.getContext('2d');
+            const iw = im.naturalWidth || im.width;
+            const ih = im.naturalHeight || im.height;
+            const m = Math.min(iw, ih);
+            ctx.drawImage(im, (iw - m) / 2, (ih - m) / 2, m, m, 0, 0, 512, 512);
+            resolve(c.toDataURL('image/jpeg', 0.88).split(',')[1]);
+          };
+          if (typeof imgOrUrl === 'string') {
+            const im = new Image();
+            im.onload = () => run(im);
+            im.src = imgOrUrl;
+          } else {
+            run(imgOrUrl);
+          }
+        });
+
+      const userB64 = await toJpegBase64(state.sourceImage);
+      const refUri = window.REFERENCE_AVATAR_DATA_URI || './assets/reference-avatar.jpeg';
+      const refB64 = await toJpegBase64(refUri);
+
+      const promptText =
+        'Create a clean 1:1 flat bold-outline vector avatar icon of the person in the FIRST image, drawn in the exact artistic style, stroke weight (#111314 dark rounded ink lines), flat shading, head-and-shoulders framing, and minimalist proportions of the SECOND reference image. Place the avatar centered on a solid flat #0e797f teal background with no text or watermark.';
+
+      const body = {
+        contents: [
+          {
+            parts: [
+              { text: promptText },
+              { inlineData: { mimeType: 'image/jpeg', data: userB64 } },
+              { inlineData: { mimeType: 'image/jpeg', data: refB64 } },
+            ],
+          },
+        ],
+        generationConfig: {
+          responseModalities: ['TEXT', 'IMAGE'],
+        },
+      };
+
+      const models = ['gemini-2.0-flash-exp-image-generation', 'gemini-2.5-flash-image'];
+      let imgB64 = null;
+      let imgMime = 'image/png';
+      let lastErr = '';
+
+      for (const model of models) {
+        const resp = await fetch(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          }
+        );
+        const json = await resp.json();
+        if (!resp.ok) {
+          lastErr = json?.error?.message || `HTTP ${resp.status}`;
+          continue;
+        }
+        const parts = json?.candidates?.[0]?.content?.parts || [];
+        const imgPart = parts.find((p) => p.inlineData && p.inlineData.data);
+        if (imgPart) {
+          imgB64 = imgPart.inlineData.data;
+          imgMime = imgPart.inlineData.mimeType || 'image/png';
+          break;
+        }
+      }
+
+      if (!imgB64) {
+        throw new Error(lastErr || 'No image returned by Gemini API');
+      }
+
+      const dataUrl = `data:${imgMime};base64,${imgB64}`;
+      const genImg = new Image();
+      genImg.onload = () => {
+        state.sourceImage = genImg;
+        state.activeSourceUrl = dataUrl;
+        state.activeSourceName = 'Gemini AI Avatar';
+        el.sourceThumbImg.src = dataUrl;
+        el.compareSourceImg.src = dataUrl;
+        el.sourceThumbName.textContent = 'Gemini AI Avatar';
+        state.renderMode = 'cutout';
+        state.cutoutRemoveBg = true;
+        state.cutoutVectorize = false;
+        state.aiData = null; // Use clean flood-fill on solid teal generated output so custom background works cleanly!
+        syncControlsToState();
+        renderActiveOutput();
+        el.geminiStatusText.textContent = 'Generated! Use Custom Background Color on the left to swap the background.';
+        showToast('Gemini AI avatar generated — customize background anytime');
+      };
+      genImg.src = dataUrl;
+    } catch (err) {
+      el.geminiStatusText.textContent = `Gemini error: ${err.message}`;
+      showToast(`Gemini generation failed: ${err.message}`);
+    } finally {
+      el.geminiGenerateBtn.disabled = false;
+    }
   }
 
   // Rendering & UI Sync
@@ -1340,9 +2286,8 @@
     const svgString = renderVectorSVG(state, 'main');
     el.previewSvgBox.innerHTML = svgString;
 
-    // Update brand icon preview
     el.brandLogoIcon.innerHTML = renderVectorSVG(
-      { ...REFERENCE_DEFAULTS, bgColor: state.bgType === 'solid' ? state.bgColor : '#0e797f' },
+      { ...REFERENCE_DEFAULTS, bgColor: state.bgType === 'solid' ? state.bgColor : '#0e797f', aiData: null },
       'brand'
     );
 
@@ -1351,14 +2296,14 @@
       el.previewCanvasBox.classList.remove('hidden');
       el.vectorCustomizerPanel.classList.add('hidden');
       el.cutoutControlsPanel.classList.remove('hidden');
-      el.stageModeLabel.textContent = 'Photo Cutout & Vectorize (1024×1024)';
+      el.stageModeLabel.textContent = 'AI Neural Toon Portrait (1024×1024)';
       renderPhotoCutoutCanvas();
     } else {
       el.previewCanvasBox.classList.add('hidden');
       el.previewSvgBox.classList.remove('hidden');
       el.cutoutControlsPanel.classList.add('hidden');
       el.vectorCustomizerPanel.classList.remove('hidden');
-      el.stageModeLabel.textContent = 'Live Vector SVG (1024×1024)';
+      el.stageModeLabel.textContent = 'AI Vector Icon SVG (1024×1024)';
     }
   }
 
@@ -1383,13 +2328,11 @@
   }
 
   function syncControlsToState() {
-    // Render mode buttons
     el.modeVectorBtn.classList.toggle('active', state.renderMode === 'vector');
-    el.modeVectorBtn.setAttribute('aria-selected', state.renderMode === 'vector');
+    el.modeVectorBtn.setAttribute('aria-selected', String(state.renderMode === 'vector'));
     el.modeCutoutBtn.classList.toggle('active', state.renderMode === 'cutout');
-    el.modeCutoutBtn.setAttribute('aria-selected', state.renderMode === 'cutout');
+    el.modeCutoutBtn.setAttribute('aria-selected', String(state.renderMode === 'cutout'));
 
-    // Background tabs
     el.bgTypeSolid.classList.toggle('active', state.bgType === 'solid');
     el.bgTypeGradient.classList.toggle('active', state.bgType === 'gradient');
     el.bgTypeTransparent.classList.toggle('active', state.bgType === 'transparent');
@@ -1403,12 +2346,10 @@
     el.gradAngleSlider.value = state.gradAngle;
     el.gradAngleVal.textContent = `${state.gradAngle}°`;
 
-    // Shape pills
     el.shapePills.querySelectorAll('.shape-pill').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.shape === state.iconShape);
     });
 
-    // Option grids
     Object.keys(OPTION_CATALOG).forEach((key) => {
       const container = document.getElementById(key.replace(/[A-Z]/g, (m) => '-' + m.toLowerCase()) + '-grid');
       if (!container) return;
@@ -1417,18 +2358,17 @@
       });
     });
 
-    // Mini swatch bars
     syncMiniColorBar('hair-color-bar', state.hairColor);
     syncMiniColorBar('skin-color-bar', state.skinColor);
     syncMiniColorBar('glasses-color-bar', state.glassesColor);
     syncMiniColorBar('outfit-color-bar', state.outfitColor);
 
-    // Sliders
     el.outlineWidthSlider.value = state.outlineWidth;
     el.outlineWidthVal.textContent = `${state.outlineWidth}px`;
     el.avatarScaleSlider.value = state.avatarScale;
     el.avatarScaleVal.textContent = `${state.avatarScale}%`;
     el.cutoutRemoveBgToggle.checked = state.cutoutRemoveBg;
+    el.toonAutoFrameToggle.checked = state.toonAutoFrame;
     el.cutoutToleranceSlider.value = state.cutoutTolerance;
     el.cutoutToleranceVal.textContent = `${state.cutoutTolerance}`;
     el.cutoutFeatherSlider.value = state.cutoutFeather;
@@ -1450,7 +2390,6 @@
     if (picker) picker.value = currentHex;
   }
 
-  // UI Builders
   function buildBgSwatches() {
     el.bgSwatchGrid.innerHTML = BG_SWATCHES.map(
       (s) =>
@@ -1473,10 +2412,7 @@
       const grid = document.getElementById(gridId);
       if (!grid) return;
       grid.innerHTML = items
-        .map(
-          (item) =>
-            `<button class="option-card" type="button" data-value="${item.id}">${item.label}</button>`
-        )
+        .map((item) => `<button class="option-card" type="button" data-value="${item.id}">${item.label}</button>`)
         .join('');
       grid.addEventListener('click', (e) => {
         const card = e.target.closest('.option-card');
@@ -1514,115 +2450,27 @@
     });
   }
 
-  // Procedural Sample Portrait Data URIs + Reference Image
-  function createProceduralSampleUri(opts) {
-    const c = document.createElement('canvas');
-    c.width = 512;
-    c.height = 512;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = opts.bg;
-    ctx.fillRect(0, 0, 512, 512);
-
-    // Shirt
-    ctx.fillStyle = opts.shirt;
-    ctx.beginPath();
-    ctx.moveTo(120, 512);
-    ctx.lineTo(155, 340);
-    ctx.quadraticCurveTo(256, 300, 357, 340);
-    ctx.lineTo(392, 512);
-    ctx.closePath();
-    ctx.fill();
-
-    // Neck & Head
-    ctx.fillStyle = opts.skin;
-    ctx.fillRect(216, 265, 80, 70);
-    ctx.beginPath();
-    ctx.ellipse(256, 210, 74, 92, 0, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Hair
-    ctx.fillStyle = opts.hair;
-    ctx.beginPath();
-    ctx.arc(256, 156, 76, Math.PI * 0.96, Math.PI * 2.04);
-    ctx.fill();
-    if (opts.longHair) {
-      ctx.fillRect(164, 156, 30, 185);
-      ctx.fillRect(318, 156, 30, 185);
-    }
-
-    // Glasses
-    if (opts.glasses) {
-      ctx.strokeStyle = opts.glasses;
-      ctx.lineWidth = 8;
-      ctx.strokeRect(195, 185, 48, 36);
-      ctx.strokeRect(269, 185, 48, 36);
-      ctx.beginPath();
-      ctx.moveTo(243, 198);
-      ctx.lineTo(269, 198);
-      ctx.stroke();
-    }
-
-    // Beard
-    if (opts.beard) {
-      ctx.fillStyle = opts.hair;
-      ctx.beginPath();
-      ctx.arc(256, 232, 66, 0.15, Math.PI - 0.15);
-      ctx.fill();
-    }
-
-    // Eyes & Mouth
-    ctx.fillStyle = '#1d1f20';
-    ctx.beginPath();
-    ctx.arc(220, 202, 5.5, 0, Math.PI * 2);
-    ctx.arc(292, 202, 5.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#632c24';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.arc(256, 244, 24, 0.2, Math.PI - 0.2);
-    ctx.stroke();
-
-    return c.toDataURL('image/png');
-  }
-
+  // Load Image + Run AI Photo Translation
   function loadSourceImageFromUrl(url, displayName, isReference = false) {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => {
+    img.onload = async () => {
       state.sourceImage = img;
       state.activeSourceUrl = url;
       state.activeSourceName = displayName;
+      state.isReferenceSource = isReference;
       el.sourceThumbImg.src = url;
       el.compareSourceImg.src = url;
       el.sourceThumbName.textContent = displayName;
 
-      if (isReference) {
-        // Exact tuned reference vector match + populate detected chips
-        Object.assign(state, {
-          ...REFERENCE_DEFAULTS,
-          renderMode: state.renderMode,
-          bgType: state.bgType,
-          bgColor: state.bgColor,
-          iconShape: state.iconShape,
-        });
-        const analysis = analyzeUploadedPhoto(img);
-        state.lastAnalysis = analysis;
-        renderAnalysisChips({
-          skinColor: REFERENCE_DEFAULTS.skinColor,
-          hairColor: REFERENCE_DEFAULTS.hairColor,
-          outfitColor: REFERENCE_DEFAULTS.outfitColor,
-          glassesStyle: REFERENCE_DEFAULTS.glassesStyle,
-          glassesColor: REFERENCE_DEFAULTS.glassesColor,
-          beardStyle: REFERENCE_DEFAULTS.beardStyle,
-          outfitStyle: REFERENCE_DEFAULTS.outfitStyle,
-        });
-        syncControlsToState();
-        renderActiveOutput();
-      } else {
-        const analysis = analyzeUploadedPhoto(img);
-        state.lastAnalysis = analysis;
-        applyPhotoAnalysis(analysis, false);
-        showToast(`Vectorized "${displayName}" — customize background or traits anytime`);
+      const result = await analyzePhotoWithAI(img, isReference);
+      applyPhotoAnalysis(result);
+      if (!isReference) {
+        showToast(
+          result.usedNeural
+            ? `AI traced "${displayName}" into vector avatar`
+            : `Analyzed "${displayName}" into vector avatar`
+        );
       }
     };
     img.onerror = () => {
@@ -1633,44 +2481,13 @@
 
   function setupSamplesBar() {
     const refUri = window.REFERENCE_AVATAR_DATA_URI || './assets/reference-avatar.jpeg';
+    const manUri = window.SAMPLE_MAN_DATA_URI || './assets/sample-man.jpg';
+    const womanUri = window.SAMPLE_WOMAN_DATA_URI || './assets/sample-woman.jpg';
+
     const samples = [
-      { id: 'ref', label: 'IMG_8599 (Ref)', url: refUri, isRef: true },
-      {
-        id: 'tan',
-        label: 'Tan Portrait',
-        url: createProceduralSampleUri({
-          bg: '#d9d4cc',
-          skin: '#d98b5f',
-          hair: '#3d2b1f',
-          shirt: '#1f3a52',
-          glasses: null,
-          beard: false,
-        }),
-      },
-      {
-        id: 'long',
-        label: 'Long Hair + Glasses',
-        url: createProceduralSampleUri({
-          bg: '#e8d8c8',
-          skin: '#ffe0cc',
-          hair: '#8f3a29',
-          shirt: '#0e797f',
-          glasses: '#2a5c6a',
-          longHair: true,
-        }),
-      },
-      {
-        id: 'beard',
-        label: 'Bearded Studio',
-        url: createProceduralSampleUri({
-          bg: '#3d5a80',
-          skin: '#b56a43',
-          hair: '#232524',
-          shirt: '#2f5233',
-          glasses: '#534e4a',
-          beard: true,
-        }),
-      },
+      { id: 'ref', label: 'IMG_8599 (Ref Icon)', url: refUri, isRef: true },
+      { id: 'man', label: 'Real Photo: Man', url: manUri, isRef: false },
+      { id: 'woman', label: 'Real Photo: Woman', url: womanUri, isRef: false },
     ];
 
     samples.forEach((s, idx) => {
@@ -1686,7 +2503,6 @@
       el.samplesBar.appendChild(btn);
     });
 
-    // Load Reference Image on startup
     loadSourceImageFromUrl(refUri, 'IMG_8599.jpeg', true);
   }
 
@@ -1830,16 +2646,16 @@
   function randomizeAvatar() {
     const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
     state.bgColor = pick(BG_SWATCHES).hex;
-    state.hairStyle = pick(OPTION_CATALOG.hairStyle).id;
+    state.hairStyle = pick(OPTION_CATALOG.hairStyle.filter((x) => x.id !== 'ai_traced')).id;
     state.hairColor = pick(HAIR_SWATCHES);
-    state.faceShape = pick(OPTION_CATALOG.faceShape).id;
+    state.faceShape = pick(OPTION_CATALOG.faceShape.filter((x) => x.id !== 'ai_traced')).id;
     state.skinColor = pick(SKIN_SWATCHES);
     state.glassesStyle = pick(OPTION_CATALOG.glassesStyle).id;
     state.glassesColor = pick(GLASSES_SWATCHES);
-    state.eyebrowStyle = pick(OPTION_CATALOG.eyebrowStyle).id;
-    state.eyeStyle = pick(OPTION_CATALOG.eyeStyle).id;
+    state.eyebrowStyle = pick(OPTION_CATALOG.eyebrowStyle.filter((x) => x.id !== 'ai_traced')).id;
+    state.eyeStyle = pick(OPTION_CATALOG.eyeStyle.filter((x) => x.id !== 'ai_traced')).id;
     state.beardStyle = pick(OPTION_CATALOG.beardStyle).id;
-    state.mouthStyle = pick(OPTION_CATALOG.mouthStyle).id;
+    state.mouthStyle = pick(OPTION_CATALOG.mouthStyle.filter((x) => x.id !== 'ai_traced')).id;
     state.noseStyle = pick(OPTION_CATALOG.noseStyle).id;
     state.outfitStyle = pick(OPTION_CATALOG.outfitStyle).id;
     state.outfitColor = pick(OUTFIT_SWATCHES);
@@ -1876,7 +2692,6 @@
       showToast('Reset to original reference icon style');
     });
 
-    // Shape selector
     el.shapePills.addEventListener('click', (e) => {
       const pill = e.target.closest('.shape-pill');
       if (!pill) return;
@@ -1885,7 +2700,6 @@
       renderActiveOutput();
     });
 
-    // Background tabs & pickers
     el.bgTypeSolid.addEventListener('click', () => {
       state.bgType = 'solid';
       syncControlsToState();
@@ -1959,7 +2773,6 @@
       renderActiveOutput();
     });
 
-    // Feature Tabs
     document.querySelectorAll('.tabs-nav .tab-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
         const target = btn.dataset.tab;
@@ -1973,7 +2786,6 @@
       });
     });
 
-    // Vector sliders
     el.outlineWidthSlider.addEventListener('input', (e) => {
       state.outlineWidth = parseInt(e.target.value, 10);
       el.outlineWidthVal.textContent = `${state.outlineWidth}px`;
@@ -1985,9 +2797,12 @@
       renderActiveOutput();
     });
 
-    // Cutout controls
     el.cutoutRemoveBgToggle.addEventListener('change', (e) => {
       state.cutoutRemoveBg = e.target.checked;
+      renderActiveOutput();
+    });
+    el.toonAutoFrameToggle.addEventListener('change', (e) => {
+      state.toonAutoFrame = e.target.checked;
       renderActiveOutput();
     });
     el.cutoutToleranceSlider.addEventListener('input', (e) => {
@@ -2015,7 +2830,6 @@
       renderActiveOutput();
     });
 
-    // File upload
     el.photoDropzone.addEventListener('click', () => el.photoFileInput.click());
     el.browsePhotoBtn.addEventListener('click', () => el.photoFileInput.click());
     el.photoDropzone.addEventListener('keydown', (e) => {
@@ -2044,21 +2858,25 @@
       }
     });
 
-    el.reapplyAnalysisBtn.addEventListener('click', () => {
+    el.reapplyAnalysisBtn.addEventListener('click', async () => {
       if (state.sourceImage) {
-        const analysis = analyzeUploadedPhoto(state.sourceImage);
-        state.lastAnalysis = analysis;
-        applyPhotoAnalysis(analysis, false);
-        showToast('Re-applied extracted photo traits');
+        const result = await analyzePhotoWithAI(state.sourceImage, false);
+        applyPhotoAnalysis(result);
+        showToast('Re-ran AI photo-to-vector trace');
       }
     });
 
-    // Webcam
+    // Gemini Key persistence & trigger
+    try {
+      const savedKey = localStorage.getItem('avatar_studio_gemini_key');
+      if (savedKey) el.geminiApiKeyInput.value = savedKey;
+    } catch (_) {}
+    el.geminiGenerateBtn.addEventListener('click', generateWithGeminiAI);
+
     el.webcamOpenBtn.addEventListener('click', openWebcam);
     el.webcamCancelBtn.addEventListener('click', closeWebcam);
     el.webcamCaptureBtn.addEventListener('click', captureWebcam);
 
-    // Export
     el.downloadPngBtn.addEventListener('click', downloadPng);
     el.headerDownloadPngBtn.addEventListener('click', downloadPng);
     el.downloadSvgBtn.addEventListener('click', downloadSvg);
@@ -2075,6 +2893,7 @@
     buildMiniColorBar('outfit-color-bar', OUTFIT_SWATCHES, 'outfitColor');
     bindEvents();
     syncControlsToState();
+    initNeuralAI();
     setupSamplesBar();
   }
 

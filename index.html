@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Avatar Vector Studio — Photo to Bold-Outline Vector Avatar Icon</title>
-  <meta name="description" content="Convert any uploaded portrait photo into a clean flat bold-outline vector avatar icon with customizable background color, glasses, hair, facial hair, and SVG/PNG export." />
+  <title>Avatar Vector Studio — AI Photo to Vector Avatar Icon</title>
+  <meta name="description" content="AI-powered portrait-to-vector avatar creator using on-device neural face landmarks and semantic hair/skin segmentation to turn any uploaded picture into a flat bold-outline vector avatar icon with customizable background color." />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -14,13 +14,13 @@
         <div class="brand-mark" id="brand-logo-icon" aria-hidden="true"></div>
         <div class="brand-title-wrap">
           <h1>Avatar Vector Studio</h1>
-          <p class="brand-subtitle">Photo-to-Vector Icon Generator &amp; Custom Background Studio</p>
+          <p class="brand-subtitle">AI Photo-to-Vector Icon Translator &amp; Custom Background Studio</p>
         </div>
       </div>
 
       <div class="mode-switcher" role="tablist" aria-label="Render Mode">
-        <button id="mode-vector-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">Vector SVG Studio</button>
-        <button id="mode-cutout-btn" class="mode-btn" type="button" role="tab" aria-selected="false">Photo Cutout &amp; Vectorize</button>
+        <button id="mode-vector-btn" class="mode-btn active" type="button" role="tab" aria-selected="true">AI Vector Icon (SVG)</button>
+        <button id="mode-cutout-btn" class="mode-btn" type="button" role="tab" aria-selected="false">AI Neural Toon (Canvas)</button>
       </div>
 
       <div class="header-actions">
@@ -36,7 +36,7 @@
     <section class="stage-column" aria-label="Avatar Preview and Background Controls">
       <div class="panel">
         <div class="stage-header">
-          <span class="stage-label" id="stage-mode-label">Live Vector SVG (1024×1024)</span>
+          <span class="stage-label" id="stage-mode-label">AI Vector Icon SVG (1024×1024)</span>
           <div class="stage-toggles">
             <button id="compare-toggle-btn" class="toggle-chip" type="button" aria-pressed="false">Compare Photo</button>
           </div>
@@ -53,7 +53,7 @@
               <img id="compare-source-img" alt="Uploaded source photo comparison" />
               <span class="compare-badge left">Uploaded Photo</span>
             </div>
-            <span class="compare-badge right">Vector Output</span>
+            <span class="compare-badge right">AI Avatar Output</span>
           </div>
 
           <div class="source-thumb-pill" id="source-thumb-pill">
@@ -136,16 +136,22 @@
       </div>
     </section>
 
-    <!-- Right Column: Photo Upload, Analyzer, Trait Customizer, Export -->
+    <!-- Right Column: Photo Upload, AI Analyzer, Trait Customizer, Export -->
     <section class="controls-column" aria-label="Photo Upload and Avatar Customization">
-      <!-- Card 1: Upload Picture & Auto-Generate -->
+      <!-- Card 1: Upload Picture & AI Photo-to-Avatar Translation -->
       <article class="panel">
         <div class="card-header">
           <div>
-            <h2>1. Upload Picture</h2>
-            <p class="card-caption">Upload any portrait photo to extract colors &amp; facial traits into a clean vector avatar icon.</p>
+            <h2>1. Upload Picture (AI Photo-to-Avatar)</h2>
+            <p class="card-caption">On-device Neural AI detects 478 facial landmarks, hair contour, glasses, expression &amp; clothes.</p>
           </div>
-          <button id="reapply-analysis-btn" class="btn btn-sm" type="button">Re-apply Photo Traits</button>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="ai-status-pill" class="ai-status-pill">
+              <span class="ai-dot" aria-hidden="true"></span>
+              <span id="ai-status-text">Initializing Neural AI...</span>
+            </span>
+            <button id="reapply-analysis-btn" class="btn btn-sm" type="button">Re-run AI Trace</button>
+          </div>
         </div>
 
         <div class="upload-grid">
@@ -159,7 +165,7 @@
             </div>
             <div class="dropzone-text">
               <strong>Drop your picture here or click to upload</strong>
-              <span>Supports JPG, PNG, WebP — processed 100% locally in your browser</span>
+              <span>Translates any real photo into a bold-outline vector avatar — 100% private in browser</span>
             </div>
             <input id="photo-file-input" type="file" accept="image/*" class="hidden" />
           </div>
@@ -178,14 +184,28 @@
           <div class="analysis-chips" id="analysis-chips"></div>
           <span class="card-caption" id="analysis-summary-text">Analyzed photo traits applied</span>
         </div>
+
+        <details class="gemini-drawer" id="gemini-ai-drawer">
+          <summary>
+            <span>Optional: Cloud Generative AI (Gemini Image-to-Avatar)</span>
+            <span class="card-caption">Uses your own API key</span>
+          </summary>
+          <div class="gemini-drawer-body">
+            <input id="gemini-api-key-input" class="text-input" type="password" placeholder="Paste Google Gemini API Key (saved locally)" autocomplete="off" />
+            <button id="gemini-generate-btn" class="btn btn-primary btn-sm" type="button">Generate with Gemini AI</button>
+          </div>
+          <p id="gemini-status-text" class="card-caption" style="margin-top:8px;">
+            Generates a brand-new illustration styled directly after the reference icon using Gemini multimodal image generation, while keeping custom background colors editable.
+          </p>
+        </details>
       </article>
 
-      <!-- Card 2A: Modular Vector SVG Customizer -->
+      <!-- Card 2A: Modular AI Vector SVG Customizer -->
       <article class="panel" id="vector-customizer-panel">
         <div class="card-header">
           <div>
-            <h2>2. Customize Vector Avatar Icon</h2>
-            <p class="card-caption">Fine-tune bold-outline SVG traits while keeping the minimalist icon style.</p>
+            <h2>2. Customize AI Vector Avatar Icon</h2>
+            <p class="card-caption">Switch between AI-traced photo contours and manual presets while keeping custom colors.</p>
           </div>
         </div>
 
@@ -280,26 +300,60 @@
         </div>
       </article>
 
-      <!-- Card 2B: Photo Cutout & Vectorizer Controls -->
+      <!-- Card 2B: AI Neural Toon Portrait Controls -->
       <article class="panel hidden" id="cutout-controls-panel">
         <div class="card-header">
           <div>
-            <h2>2. Direct Photo Cutout &amp; Vectorize</h2>
-            <p class="card-caption">Remove the original photo background and apply flat cel-shaded vector ink styling.</p>
+            <h2>2. AI Neural Toon Portrait</h2>
+            <p class="card-caption">Uses MediaPipe semantic segmentation to remove complex backgrounds and apply flat cel-shaded vector ink outlines.</p>
           </div>
         </div>
 
         <div class="cutout-controls">
           <div class="switch-row">
             <div>
-              <strong>Remove Original Background</strong>
-              <span>Flood-fills from photo borders and strips color fringes from dark outlines</span>
+              <strong>Neural AI Background Removal</strong>
+              <span>Segments person from any indoor/outdoor background (falls back to edge flood-fill on graphics)</span>
             </div>
             <label class="toggle-switch">
               <input id="cutout-remove-bg-toggle" type="checkbox" checked />
               <span class="toggle-slider"></span>
             </label>
           </div>
+
+          <div class="switch-row">
+            <div>
+              <strong>Auto Head &amp; Shoulders Icon Framing</strong>
+              <span>Centers and scales detected face landmarks to match the reference avatar composition</span>
+            </div>
+            <label class="toggle-switch">
+              <input id="toon-auto-frame-toggle" type="checkbox" checked />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <div class="switch-row">
+            <div>
+              <strong>Semantic Flat Cel-Shade Vectorizer</strong>
+              <span>Smooths skin, hair, and clothes into flat 2-tone cel regions with bold #111314 ink contours</span>
+            </div>
+            <label class="toggle-switch">
+              <input id="cutout-vectorize-toggle" type="checkbox" checked />
+              <span class="toggle-slider"></span>
+            </label>
+          </div>
+
+          <label class="slider-row" for="cutout-poster-slider">
+            <span>Flatness</span>
+            <input id="cutout-poster-slider" type="range" min="2" max="8" value="3" />
+            <span class="slider-val" id="cutout-poster-val">3</span>
+          </label>
+
+          <label class="slider-row" for="cutout-ink-slider">
+            <span>Ink Outline</span>
+            <input id="cutout-ink-slider" type="range" min="0" max="100" value="75" />
+            <span class="slider-val" id="cutout-ink-val">75%</span>
+          </label>
 
           <label class="slider-row" for="cutout-tolerance-slider">
             <span>BG Cutoff</span>
@@ -311,29 +365,6 @@
             <span>Edge Clean</span>
             <input id="cutout-feather-slider" type="range" min="0" max="10" value="4" />
             <span class="slider-val" id="cutout-feather-val">4px</span>
-          </label>
-
-          <div class="switch-row">
-            <div>
-              <strong>Cel-Shade Vectorize Filter</strong>
-              <span>Simplifies photo shading into flat color regions with crisp comic ink outlines</span>
-            </div>
-            <label class="toggle-switch">
-              <input id="cutout-vectorize-toggle" type="checkbox" />
-              <span class="toggle-slider"></span>
-            </label>
-          </div>
-
-          <label class="slider-row" for="cutout-poster-slider">
-            <span>Color Bands</span>
-            <input id="cutout-poster-slider" type="range" min="3" max="10" value="5" />
-            <span class="slider-val" id="cutout-poster-val">5</span>
-          </label>
-
-          <label class="slider-row" for="cutout-ink-slider">
-            <span>Ink Strength</span>
-            <input id="cutout-ink-slider" type="range" min="0" max="100" value="65" />
-            <span class="slider-val" id="cutout-ink-val">65%</span>
           </label>
         </div>
       </article>
